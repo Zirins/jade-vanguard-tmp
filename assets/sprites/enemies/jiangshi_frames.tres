@@ -1,0 +1,55 @@
+[gd_resource type="SpriteFrames" format=3]
+
+[ext_resource type="Texture2D" path="res://assets/sprites/enemies/jiangshi.png" id="1_jiangshi"]
+
+[resource]
+animations = [{
+"frames": [{
+"duration": 2.2,
+"texture": ExtResource("1_jiangshi")
+}, {
+"duration": 0.8,
+"texture": ExtResource("1_jiangshi")
+}, {
+"duration": 1.4,
+"texture": ExtResource("1_jiangshi")
+}, {
+"duration": 2.8,
+"texture": ExtResource("1_jiangshi")
+}],
+"loop": false,
+"name": &"attack",
+"speed": 10.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("1_jiangshi")
+}],
+"loop": false,
+"name": &"death",
+"speed": 6.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("1_jiangshi")
+}],
+"loop": false,
+"name": &"hurt",
+"speed": 10.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("1_jiangshi")
+}],
+"loop": true,
+"name": &"idle",
+"speed": 6.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("1_jiangshi")
+}],
+"loop": true,
+"name": &"run",
+"speed": 8.0
+}]

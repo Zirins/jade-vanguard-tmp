@@ -7,7 +7,14 @@ signal revive_second_changed(hero: HeroUnit, seconds_left: int)
 
 enum Stance { FIGHT, RETREAT, DOWN }
 
-const SWORD_DRAW := preload("res://scripts/vfx/spirit_sword.gd")
+const SWORD_DRAW: GDScript = preload("res://scripts/vfx/spirit_sword.gd")
+const SWORD_RIG_SCENE: PackedScene = preload("res://scenes/units/SwordImmortalRig.tscn")
+const RIG_BASE_HEIGHT := 482.0
+const RIG_TARGET_HEIGHT := 130.0
+const RIG_BLEND_TIME := 0.08
+const RIG_ATTACK_DURATION := 0.55
+const RIG_ATTACK_IMPACT_TIME := 0.22
+const RIG_HURT_DURATION := 0.25
 const STRIP_SPECS: Array = [
 	{"file": "idle.png", "anim": &"idle", "loop": true, "speed": 6.0},
 	{"file": "walk.png", "anim": &"run", "loop": true, "speed": 8.0},
@@ -43,6 +50,8 @@ var dragging := false
 var airborne := false
 var use_manual := false
 var manual_offset := 0.0
+var rig: Node2D = null
+var rig_anim: AnimationPlayer = null
 
 var _heal_cd := 1.6
 var _revive_shown := 0
@@ -57,6 +66,7 @@ var _recoil := 0.0
 var _lean := 0.0
 var _lunge := 0.0
 var _attack_elapsed := 0.0
+var _hurt_elapsed := 0.0
 var _attacking_gate := false
 var _blink_cd := 0.45
 var _claw_left := 0
@@ -65,6 +75,10 @@ var _claw_target: Combatant
 var _sword: Node2D
 var _has_strip: Dictionary = {}
 var _anim_frame_sizes: Dictionary = {}
+var _rig_base_scale := 0.27
+var _rig_current_anim: StringName = &""
+var _rig_attack_active := false
+var _rig_hurt_active := false
 
 
 func _ready() -> void:
@@ -81,11 +95,97 @@ func _ready() -> void:
 	z_index = 8 - slot_index
 	_build_slot_badge()
 	if role == "sword":
-		_sword = Node2D.new()
-		_sword.set_script(SWORD_DRAW)
-		_sword.set("tint", weapon.accent if weapon else Color.CYAN)
-		_sword.set("owner_hero", self)
-		sprite.add_child(_sword)
+		_setup_sword_rig()
+		if rig == null:
+			_sword = Node2D.new()
+			_sword.set_script(SWORD_DRAW)
+			_sword.set("tint", weapon.accent if weapon else Color.CYAN)
+			_sword.set("owner_hero", self)
+			sprite.add_child(_sword)
+
+
+func _setup_sword_rig() -> void:
+	if SWORD_RIG_SCENE == null:
+		return
+	var instance: Node = SWORD_RIG_SCENE.instantiate()
+	var rig_node: Node2D = instance as Node2D
+	if rig_node == null:
+		return
+	rig = rig_node
+	rig.name = "SwordImmortalRig"
+	rig.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_rig_base_scale = RIG_TARGET_HEIGHT / RIG_BASE_HEIGHT
+	rig.scale = Vector2(_rig_base_scale, _rig_base_scale)
+	add_child(rig)
+	rig_anim = rig.get_node_or_null("AnimationPlayer") as AnimationPlayer
+	if rig_anim != null and not rig_anim.animation_finished.is_connected(_on_rig_animation_finished):
+		rig_anim.animation_finished.connect(_on_rig_animation_finished)
+	if sprite != null:
+		sprite.visible = false
+	_play_rig(&"idle", true)
+
+
+func _visual_node() -> CanvasItem:
+	if rig != null:
+		return rig
+	return sprite
+
+
+func _play_hurt_anim() -> void:
+	if rig_anim != null:
+		if not is_airborne_or_lifted() and not _rig_attack_active:
+			_rig_hurt_active = true
+			_hurt_elapsed = 0.0
+			_play_rig(&"hurt", true)
+		return
+	super._play_hurt_anim()
+
+
+func _map_rig_anim(anim_name: StringName) -> StringName:
+	if anim_name == &"run":
+		return &"walk"
+	return anim_name
+
+
+func _play_rig(anim_name: StringName, force_restart: bool = false) -> void:
+	if rig_anim == null:
+		return
+	var mapped: StringName = _map_rig_anim(anim_name)
+	if not rig_anim.has_animation(mapped):
+		return
+	if not force_restart and _rig_current_anim == mapped and rig_anim.is_playing():
+		return
+	_rig_current_anim = mapped
+	rig_anim.play(mapped, RIG_BLEND_TIME)
+	if force_restart:
+		rig_anim.seek(0.0, true)
+
+
+func _on_rig_animation_finished(anim_name: StringName) -> void:
+	if dead:
+		return
+	if anim_name == &"attack":
+		_rig_attack_active = false
+		_attack_elapsed = 0.0
+		_update_anim()
+	elif anim_name == &"hurt":
+		_rig_hurt_active = false
+		_hurt_elapsed = 0.0
+		_update_anim()
+
+
+func current_anim_name() -> StringName:
+	if rig_anim != null:
+		return _rig_current_anim
+	if sprite != null:
+		return sprite.animation
+	return &""
+
+
+func _is_attack_playing() -> bool:
+	if rig_anim != null:
+		return _rig_attack_active
+	return sprite != null and sprite.animation == &"attack" and sprite.is_playing()
 
 
 func _apply_role_cooldown() -> void:
@@ -110,7 +210,7 @@ func _resolve_strip_dir() -> String:
 
 
 func _resolve_fallback_texture() -> Texture2D:
-	var candidate := fallback_sprite_path
+	var candidate: String = fallback_sprite_path
 	if candidate == "":
 		match role:
 			"sword":
@@ -119,13 +219,13 @@ func _resolve_fallback_texture() -> Texture2D:
 				candidate = "res://assets/sprites/heroes/ghost_claw_assassin.png"
 			"qin":
 				candidate = "res://assets/sprites/heroes/guqin_cultivator.png"
-	var tex := _load_png_texture(candidate)
+	var tex: Texture2D = _load_png_texture(candidate)
 	if tex != null:
 		return tex
 	if frames_path != "":
-		var existing := load(frames_path) as SpriteFrames
+		var existing: SpriteFrames = load(frames_path) as SpriteFrames
 		if existing and existing.has_animation(&"idle") and existing.get_frame_count(&"idle") > 0:
-			var frame_tex := existing.get_frame_texture(&"idle", 0)
+			var frame_tex: Texture2D = existing.get_frame_texture(&"idle", 0)
 			if frame_tex is AtlasTexture and (frame_tex as AtlasTexture).atlas != null:
 				return (frame_tex as AtlasTexture).atlas
 			return frame_tex
@@ -136,11 +236,11 @@ func _load_png_texture(path: String) -> Texture2D:
 	if path == "":
 		return null
 	if ResourceLoader.exists(path):
-		var res := load(path)
+		var res: Resource = load(path)
 		if res is Texture2D:
 			return res as Texture2D
 	if FileAccess.file_exists(path):
-		var img := Image.load_from_file(ProjectSettings.globalize_path(path))
+		var img: Image = Image.load_from_file(ProjectSettings.globalize_path(path))
 		if img != null and not img.is_empty():
 			return ImageTexture.create_from_image(img)
 	return null
@@ -149,21 +249,22 @@ func _load_png_texture(path: String) -> Texture2D:
 func _load_hero_frames() -> void:
 	_has_strip.clear()
 	_anim_frame_sizes.clear()
-	var dir_path := _resolve_strip_dir()
-	var fallback_tex := _resolve_fallback_texture()
+	var dir_path: String = _resolve_strip_dir()
+	var fallback_tex: Texture2D = _resolve_fallback_texture()
 	if fallback_tex == null:
 		if frames == null and frames_path != "":
 			frames = load(frames_path) as SpriteFrames
 		return
 
-	var built := SpriteFrames.new()
+	var built: SpriteFrames = SpriteFrames.new()
 	if built.has_animation(&"default"):
 		built.remove_animation(&"default")
 
-	var fallback_size := maxi(fallback_tex.get_height(), 1)
-	for spec in STRIP_SPECS:
+	var fallback_size: int = maxi(fallback_tex.get_height(), 1)
+	for item in STRIP_SPECS:
+		var spec: Dictionary = item
 		var anim_name: StringName = spec["anim"]
-		var file_name: String = spec["file"]
+		var file_name: String = String(spec["file"])
 		var is_loop: bool = bool(spec["loop"])
 		var base_speed: float = float(spec["speed"])
 		built.add_animation(anim_name)
@@ -174,17 +275,17 @@ func _load_hero_frames() -> void:
 			strip_tex = _load_png_texture("%s/%s" % [dir_path, file_name])
 
 		if strip_tex != null and strip_tex.get_height() > 0:
-			var frame_size := strip_tex.get_height()
-			var frame_count := maxi(int(floor(float(strip_tex.get_width()) / float(frame_size))), 1)
+			var frame_size: int = strip_tex.get_height()
+			var frame_count: int = maxi(int(floor(float(strip_tex.get_width()) / float(frame_size))), 1)
 			_has_strip[anim_name] = frame_count > 1 or file_name == "lifted.png"
 			_anim_frame_sizes[anim_name] = frame_size
-			var fps := base_speed
+			var fps: float = base_speed
 			if anim_name == &"attack":
 				fps = clampf(float(frame_count) / 0.72, 6.0, 16.0)
 				impact_frame = clampi(int(floor(float(frame_count) * 0.45)), 1, maxi(frame_count - 1, 1)) if frame_count > 1 else 0
 			built.set_animation_speed(anim_name, fps)
 			for i in frame_count:
-				var atlas := AtlasTexture.new()
+				var atlas: AtlasTexture = AtlasTexture.new()
 				atlas.atlas = strip_tex
 				atlas.region = Rect2(float(i * frame_size), 0.0, float(frame_size), float(frame_size))
 				built.add_frame(anim_name, atlas, 1.0)
@@ -194,11 +295,10 @@ func _load_hero_frames() -> void:
 			built.set_animation_speed(anim_name, base_speed)
 			var durations: Array[float] = [1.0, 1.0, 1.0, 1.0]
 			if anim_name == &"attack":
-				# Slow -> Fast -> Slow 3-beat timing inside 1.0s cadence (at 10 fps = 0.28s + 0.05s + 0.12s + 0.35s)
 				durations = [2.8, 0.5, 1.2, 3.5]
 				impact_frame = 2
 			for i in 4:
-				var atlas := AtlasTexture.new()
+				var atlas: AtlasTexture = AtlasTexture.new()
 				atlas.atlas = fallback_tex
 				atlas.region = Rect2(0.0, 0.0, float(fallback_tex.get_width()), float(fallback_tex.get_height()))
 				built.add_frame(anim_name, atlas, durations[i])
@@ -215,9 +315,8 @@ func is_airborne_or_lifted() -> bool:
 
 
 func get_attack_state() -> Dictionary:
-	var active := sprite != null and sprite.animation == &"attack" and sprite.is_playing()
 	return {
-		"active": active,
+		"active": _is_attack_playing(),
 		"elapsed": _attack_elapsed,
 		"facing": facing,
 		"lifted": is_airborne_or_lifted(),
@@ -225,7 +324,7 @@ func get_attack_state() -> Dictionary:
 
 
 func _build_slot_badge() -> void:
-	var badge := Label.new()
+	var badge: Label = Label.new()
 	badge.name = "SlotBadge"
 	badge.text = str(slot_index + 1)
 	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -269,19 +368,19 @@ func _ensure_weapon() -> void:
 func contains_point(world: Vector2) -> bool:
 	if stance == Stance.DOWN or not visible:
 		return false
-	var local := world - global_position
-	var half_w := maxf(54.0, 115.0 * visual_scale)
-	var top_y := -maxf(145.0, 250.0 * visual_scale)
+	var local: Vector2 = world - global_position
+	var half_w: float = maxf(54.0, 115.0 * visual_scale)
+	var top_y: float = -maxf(145.0, 250.0 * visual_scale)
 	return local.x >= -half_w and local.x <= half_w and local.y <= 24.0 and local.y >= top_y
 
 
 func _clamp_drag_pos(pos: Vector2) -> Vector2:
-	var clamped := pos
-	var stage := get_tree().get_first_node_in_group("stage")
+	var clamped: Vector2 = pos
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage and stage.has_method("camera_left_x") and stage.has_method("camera_right_x"):
 		clamped.x = clampf(clamped.x, float(stage.camera_left_x()) + 56.0, float(stage.camera_right_x()) - 56.0)
-	var min_y := 150.0
-	var max_y := _ground_y - 18.0
+	var min_y: float = 150.0
+	var max_y: float = _ground_y - 18.0
 	if stage and stage.has_method("sky_min_y"):
 		min_y = float(stage.sky_min_y())
 	if stage and stage.has_method("sky_max_y"):
@@ -299,14 +398,17 @@ func begin_drag(grab_world: Vector2 = Vector2.INF) -> void:
 	_drag_vx = 0.0
 	_land_squash = 0.0
 	if grab_world != Vector2.INF:
-		var raw_offset := global_position - grab_world
+		var raw_offset: Vector2 = global_position - grab_world
 		_drag_offset = Vector2(clampf(raw_offset.x, -40.0, 40.0), clampf(raw_offset.y, 12.0, 96.0))
 		_drag_pos = _clamp_drag_pos(grab_world + _drag_offset)
 	else:
 		_drag_offset = Vector2.ZERO
 		_drag_pos = _clamp_drag_pos(Vector2(global_position.x, minf(global_position.y, _ground_y - 18.0)))
 	_cancel_action()
-	_play(&"lifted")
+	if rig_anim != null:
+		_play_rig(&"lifted")
+	else:
+		_play(&"lifted")
 
 
 func drag_to(world_pos: Vector2) -> void:
@@ -325,7 +427,10 @@ func end_drag() -> void:
 		airborne = true
 		_vy = 40.0
 		_drop_height = _ground_y - global_position.y
-		_play(&"lifted")
+		if rig_anim != null:
+			_play_rig(&"lifted")
+		else:
+			_play(&"lifted")
 	else:
 		global_position.y = _ground_y
 		airborne = false
@@ -336,7 +441,7 @@ func end_drag() -> void:
 
 
 func _notify_landed() -> void:
-	var stage := get_tree().get_first_node_in_group("stage")
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage and stage.has_method("on_hero_landed"):
 		stage.on_hero_landed(self)
 	elif stage:
@@ -350,7 +455,7 @@ func toggle_run() -> void:
 		end_drag()
 	use_manual = false
 	_cancel_action()
-	var stage := get_tree().get_first_node_in_group("stage")
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage and stage.has_method("cancel_drag"):
 		stage.cancel_drag(self)
 	if stance == Stance.FIGHT:
@@ -367,6 +472,8 @@ func reenter(from_x: float) -> void:
 	use_manual = false
 	dragging = false
 	airborne = false
+	_rig_attack_active = false
+	_rig_hurt_active = false
 	_vy = 0.0
 	_land_squash = 0.0
 	hp = maxi(int(round(float(max_hp) * 0.55)), 1)
@@ -374,7 +481,9 @@ func reenter(from_x: float) -> void:
 	iframe = 0.45
 	global_position = Vector2(from_x, _ground_y)
 	_vx = move_speed
-	if sprite.sprite_frames:
+	if rig_anim != null:
+		_play_rig(&"walk", true)
+	elif sprite.sprite_frames:
 		sprite.play(&"run")
 	health_changed.emit(hp, max_hp)
 	vitals_changed.emit(self)
@@ -390,12 +499,15 @@ func _process(delta: float) -> void:
 	if _land_squash > 0.0:
 		_land_squash = maxf(_land_squash - delta, 0.0)
 	if dragging:
-		var prev_x := global_position.x
+		var prev_x: float = global_position.x
 		global_position = _drag_pos
-		var inst_vx := (global_position.x - prev_x) / maxf(delta, 0.001)
+		var inst_vx: float = (global_position.x - prev_x) / maxf(delta, 0.001)
 		_drag_vx = lerpf(_drag_vx, inst_vx, 1.0 - exp(-18.0 * delta))
 		_vx = 0.0
-		_play(&"lifted")
+		if rig_anim != null:
+			_play_rig(&"lifted")
+		else:
+			_play(&"lifted")
 		_apply_pose(delta)
 		queue_redraw()
 		return
@@ -411,22 +523,42 @@ func _process(delta: float) -> void:
 			_land_squash = 0.22
 			if _drop_height > 48.0:
 				_spawn_fx("land_dust", Vector2(global_position.x, _ground_y), Color(0.75, 0.86, 0.92), 0.22, 0, 1.0, 0.95)
-				var stage := get_tree().get_first_node_in_group("stage")
+				var stage: Node = get_tree().get_first_node_in_group("stage")
 				if stage and stage.has_method("on_light_hit"):
 					stage.on_light_hit()
 			_drop_height = 0.0
 			_notify_landed()
 			_update_anim()
 		else:
-			_play(&"lifted")
+			if rig_anim != null:
+				_play_rig(&"lifted")
+			else:
+				_play(&"lifted")
 		_apply_pose(delta)
 		queue_redraw()
 		return
 
-	if sprite and sprite.animation == &"attack" and sprite.is_playing():
-		_attack_elapsed += delta
+	if rig_anim != null:
+		if _rig_attack_active:
+			_attack_elapsed += delta
+			if not _hit_fired and _attack_elapsed >= RIG_ATTACK_IMPACT_TIME:
+				_hit_fired = true
+				_apply_attack_hit()
+			if _attack_elapsed >= RIG_ATTACK_DURATION:
+				_rig_attack_active = false
+				_attack_elapsed = 0.0
+		else:
+			_attack_elapsed = 0.0
+		if _rig_hurt_active:
+			_hurt_elapsed += delta
+			if _hurt_elapsed >= RIG_HURT_DURATION:
+				_rig_hurt_active = false
+				_hurt_elapsed = 0.0
 	else:
-		_attack_elapsed = 0.0
+		if sprite and sprite.animation == &"attack" and sprite.is_playing():
+			_attack_elapsed += delta
+		else:
+			_attack_elapsed = 0.0
 
 	_tick_motion(delta)
 	_tick_mp(delta)
@@ -434,7 +566,7 @@ func _process(delta: float) -> void:
 	_tick_blink(delta)
 	_tick_claw(delta)
 	if stance == Stance.FIGHT and _claw_left <= 0:
-		var foe := _nearest_enemy()
+		var foe: Combatant = _nearest_enemy()
 		if foe:
 			_try_attack(foe)
 		elif _can_attack_gate():
@@ -447,44 +579,44 @@ func _process(delta: float) -> void:
 
 
 func _tick_motion(delta: float) -> void:
-	# Hold footing cleanly while swinging so the 3-beat attack reads crisply.
-	if sprite and sprite.animation == &"attack" and sprite.is_playing() and stance == Stance.FIGHT:
+	# Hold footing cleanly while swinging so the 0.55s slash reads crisply.
+	if _is_attack_playing() and stance == Stance.FIGHT:
 		_vx = 0.0
 		return
 
-	var stage := get_tree().get_first_node_in_group("stage")
-	var target_x := goal_x
+	var stage: Node = get_tree().get_first_node_in_group("stage")
+	var target_x: float = goal_x
 	if stance == Stance.RETREAT and stage and stage.has_method("retreat_min_x"):
 		target_x = maxf(target_x, float(stage.retreat_min_x()))
 
 	# Enforce non-overlapping melee stop gap against living enemies and the stage gate.
 	if stance == Stance.FIGHT:
-		var blocking_right := _nearest_enemy_on_side(1.0)
+		var blocking_right: Combatant = _nearest_enemy_on_side(1.0)
 		if blocking_right != null:
-			var stop_x := blocking_right.global_position.x - CombatRules.MELEE_STOP_GAP
+			var stop_x: float = blocking_right.global_position.x - CombatRules.MELEE_STOP_GAP
 			if target_x > stop_x:
 				target_x = stop_x
-		var blocking_left := _nearest_enemy_on_side(-1.0)
+		var blocking_left: Combatant = _nearest_enemy_on_side(-1.0)
 		if blocking_left != null and blocking_right == null:
-			var stop_left := blocking_left.global_position.x + CombatRules.MELEE_STOP_GAP
+			var stop_left: float = blocking_left.global_position.x + CombatRules.MELEE_STOP_GAP
 			if target_x < stop_left:
 				target_x = stop_left
 		if stage and stage.has_method("gate_stop_x"):
 			target_x = minf(target_x, float(stage.gate_stop_x()))
 
-	var speed := retreat_speed if stance == Stance.RETREAT else move_speed
-	var dx := target_x - global_position.x
-	var step := speed * delta
+	var speed: float = retreat_speed if stance == Stance.RETREAT else move_speed
+	var dx: float = target_x - global_position.x
+	var step: float = speed * delta
 	if absf(dx) <= maxf(step, 1.0):
 		global_position.x = target_x
 		_vx = 0.0
 	else:
-		var direction := signf(dx)
+		var direction: float = signf(dx)
 		global_position.x += direction * step
 		_vx = direction * speed
 
 	if stance == Stance.RETREAT and stage and stage.has_method("retreat_min_x"):
-		var min_x := float(stage.retreat_min_x())
+		var min_x: float = float(stage.retreat_min_x())
 		if global_position.x < min_x:
 			global_position.x = min_x
 			_vx = 0.0
@@ -492,17 +624,17 @@ func _tick_motion(delta: float) -> void:
 
 func _nearest_enemy_on_side(side: float) -> Combatant:
 	var best: Combatant = null
-	var best_dist := INF
+	var best_dist: float = INF
 	for node in get_tree().get_nodes_in_group("enemies"):
-		var foe := node as Combatant
+		var foe: Combatant = node as Combatant
 		if foe == null or foe.dead:
 			continue
-		var delta_x := foe.global_position.x - global_position.x
+		var delta_x: float = foe.global_position.x - global_position.x
 		if side > 0.0 and delta_x < -16.0:
 			continue
 		if side < 0.0 and delta_x > 16.0:
 			continue
-		var dist := absf(delta_x)
+		var dist: float = absf(delta_x)
 		if dist < best_dist:
 			best_dist = dist
 			best = foe
@@ -510,17 +642,30 @@ func _nearest_enemy_on_side(side: float) -> Combatant:
 
 
 func _can_attack_gate() -> bool:
-	var stage := get_tree().get_first_node_in_group("stage")
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage == null or not stage.has_method("is_gate_attackable"):
 		return false
 	if not bool(stage.is_gate_attackable()):
 		return false
-	var gate_x := float(stage.GATE_X)
+	var gate_x: float = float(stage.get("GATE_X"))
 	return absf(gate_x - global_position.x) <= preferred_range + 36.0
 
 
 func _try_attack(target: Combatant) -> void:
 	if dead or target == null or _attack_cd > 0.0:
+		return
+	if rig_anim != null:
+		if _rig_attack_active:
+			return
+		facing = -1.0 if target.global_position.x < global_position.x else 1.0
+		_attack_cd = attack_interval
+		_attack_target = target
+		_attacking_gate = false
+		_hit_fired = false
+		_attack_elapsed = 0.0
+		_rig_attack_active = true
+		_rig_hurt_active = false
+		_play_rig(&"attack", true)
 		return
 	if sprite.sprite_frames == null:
 		return
@@ -533,6 +678,19 @@ func _try_attack(target: Combatant) -> void:
 
 func _try_attack_gate() -> void:
 	if dead or _attack_cd > 0.0:
+		return
+	if rig_anim != null:
+		if _rig_attack_active:
+			return
+		facing = 1.0
+		_attack_cd = attack_interval
+		_attack_target = null
+		_attacking_gate = true
+		_hit_fired = false
+		_attack_elapsed = 0.0
+		_rig_attack_active = true
+		_rig_hurt_active = false
+		_play_rig(&"attack", true)
 		return
 	if sprite.sprite_frames == null:
 		return
@@ -553,7 +711,7 @@ func _update_facing() -> void:
 	if stance == Stance.RETREAT and _vx < -10.0:
 		facing = -1.0
 	elif stance == Stance.FIGHT:
-		var foe := _nearest_enemy_in(900.0)
+		var foe: Combatant = _nearest_enemy_in(900.0)
 		if foe:
 			facing = -1.0 if foe.global_position.x < global_position.x else 1.0
 		else:
@@ -567,7 +725,7 @@ func _update_facing() -> void:
 func _tick_mp(delta: float) -> void:
 	if stance != Stance.FIGHT:
 		return
-	var before := int(mp)
+	var before: int = int(mp)
 	mp = minf(mp + mp_regen * delta, float(max_mp))
 	if int(mp) != before:
 		vitals_changed.emit(self)
@@ -581,7 +739,7 @@ func _tick_heal(delta: float) -> void:
 		return
 	if mp < float(heal_cost):
 		return
-	var ally := _lowest_injured_ally()
+	var ally: HeroUnit = _lowest_injured_ally()
 	if ally == null and not (weapon and weapon.aoe_pulse):
 		return
 	_heal_cd = heal_interval
@@ -597,13 +755,13 @@ func _tick_heal(delta: float) -> void:
 func _tick_revive(delta: float) -> void:
 	revive_left -= delta
 	if revive_left <= 0.0:
-		var from_x := global_position.x - 520.0
-		var stage := get_tree().get_first_node_in_group("stage")
+		var from_x: float = global_position.x - 520.0
+		var stage: Node = get_tree().get_first_node_in_group("stage")
 		if stage and stage.has_method("revive_spawn_x"):
-			from_x = stage.revive_spawn_x(slot_index)
+			from_x = float(stage.revive_spawn_x(slot_index))
 		reenter(from_x)
 		return
-	var shown := int(ceili(revive_left))
+	var shown: int = int(ceili(revive_left))
 	if shown != _revive_shown:
 		_revive_shown = shown
 		revive_second_changed.emit(self, shown)
@@ -612,17 +770,17 @@ func _tick_revive(delta: float) -> void:
 func _tick_blink(delta: float) -> void:
 	if role != "claw" or stance != Stance.FIGHT:
 		return
-	var foe := _lowest_on_screen()
+	var foe: Combatant = _lowest_on_screen()
 	if foe == null:
 		return
 	if _blink_cd > 0.0:
 		_blink_cd -= delta
 		return
 	_blink_cd = blink_interval
-	var from := global_position
-	var behind := 115.0 if (foe is EnemyUnit and (foe as EnemyUnit).is_boss) else 64.0
-	var dest_x := foe.global_position.x + behind
-	var stage := get_tree().get_first_node_in_group("stage")
+	var from: Vector2 = global_position
+	var behind: float = 115.0 if (foe is EnemyUnit and (foe as EnemyUnit).is_boss) else 64.0
+	var dest_x: float = foe.global_position.x + behind
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage and stage.has_method("camera_left_x") and stage.has_method("camera_right_x"):
 		dest_x = clampf(dest_x, float(stage.camera_left_x()) + 70.0, float(stage.camera_right_x()) - 70.0)
 	global_position.x = dest_x
@@ -631,7 +789,7 @@ func _tick_blink(delta: float) -> void:
 		sprite.flip_h = facing < 0.0
 	use_manual = true
 	if stage:
-		manual_offset = global_position.x - float(stage.march_x)
+		manual_offset = global_position.x - float(stage.get("march_x"))
 	_spawn_fx("puff", from + Vector2(0.0, -62.0), weapon.accent if weapon else Color(0.7, 0.1, 0.15), 0.32, 0, 1.0, 0.9)
 	_spawn_fx("puff", global_position + Vector2(0.0, -62.0), weapon.accent if weapon else Color(0.7, 0.1, 0.15), 0.32, 0, 1.0, 0.9)
 	_claw_target = foe
@@ -652,7 +810,7 @@ func _tick_claw(delta: float) -> void:
 	_claw_left -= 1
 	_claw_timer = 0.08
 	if _claw_left == 2:
-		var stage := get_tree().get_first_node_in_group("stage")
+		var stage: Node = get_tree().get_first_node_in_group("stage")
 		if stage and stage.has_method("hit_stop"):
 			stage.hit_stop(0.035, 0.06)
 
@@ -676,10 +834,10 @@ func _apply_attack_hit() -> void:
 
 
 func _strike_gate() -> void:
-	var stage := get_tree().get_first_node_in_group("stage")
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage == null or not stage.has_method("damage_gate"):
 		return
-	var accent := weapon.accent if weapon else Color(0.35, 0.9, 1.0)
+	var accent: Color = weapon.accent if weapon else Color(0.35, 0.9, 1.0)
 	_spawn_fx("arc", global_position + Vector2(facing * 42.0, -68.0), accent, 0.26, 0, facing, 1.25)
 	stage.damage_gate(attack_damage, global_position.x)
 	if stage.has_method("hit_stop"):
@@ -688,40 +846,40 @@ func _strike_gate() -> void:
 
 
 func _cleave(_follow: bool = false) -> void:
-	var reach := preferred_range + (weapon.cleave_reach if weapon else 0.0)
-	var hit_any := false
+	var reach: float = preferred_range + (weapon.cleave_reach if weapon else 0.0)
+	var hit_any: bool = false
 	for node in get_tree().get_nodes_in_group("enemies"):
-		var foe := node as Combatant
+		var foe: Combatant = node as Combatant
 		if foe == null or foe.dead:
 			continue
-		var ahead := (foe.global_position.x - global_position.x) * facing
+		var ahead: float = (foe.global_position.x - global_position.x) * facing
 		if ahead < -24.0 or ahead > reach:
 			continue
 		foe.take_damage(attack_damage, global_position.x, false)
 		hit_any = true
-	var accent := weapon.accent if weapon else Color(0.35, 0.9, 1.0)
+	var accent: Color = weapon.accent if weapon else Color(0.35, 0.9, 1.0)
 	_spawn_fx("arc", global_position + Vector2(facing * 38.0, -68.0), accent, 0.26, 0, facing, 1.25)
 	if hit_any:
 		_on_melee_connected()
-		var stage := get_tree().get_first_node_in_group("stage")
+		var stage: Node = get_tree().get_first_node_in_group("stage")
 		if stage and stage.has_method("hit_stop"):
 			stage.hit_stop(0.045, 0.05)
 		if weapon and weapon.projects_wave:
-			var wave_damage := maxi(int(float(attack_damage) * weapon.wave_damage_ratio), 1)
-			var wave := _spawn_fx("wave", global_position + Vector2(facing * 32.0, -64.0), accent, 0.52, wave_damage, facing, 0.95)
+			var wave_damage: int = maxi(int(float(attack_damage) * weapon.wave_damage_ratio), 1)
+			var wave: LaneFx = _spawn_fx("wave", global_position + Vector2(facing * 32.0, -64.0), accent, 0.52, wave_damage, facing, 0.95)
 			if wave:
 				wave.speed = 540.0
 				wave.knockback = 18.0
 
 
 func _pluck() -> void:
-	var foe := _nearest_enemy_in(900.0)
+	var foe: Combatant = _nearest_enemy_in(900.0)
 	if foe:
 		facing = -1.0 if foe.global_position.x < global_position.x else 1.0
 		if sprite:
 			sprite.flip_h = facing < 0.0
-	var tint := weapon.accent if weapon else Color(0.8, 0.65, 1.0)
-	var wave := _spawn_fx("wave", global_position + Vector2(facing * 24.0, -68.0), tint, 0.68, attack_damage, facing, 0.9)
+	var tint: Color = weapon.accent if weapon else Color(0.8, 0.65, 1.0)
+	var wave: LaneFx = _spawn_fx("wave", global_position + Vector2(facing * 24.0, -68.0), tint, 0.68, attack_damage, facing, 0.9)
 	if wave:
 		wave.speed = 500.0
 		wave.knockback = 24.0
@@ -729,8 +887,8 @@ func _pluck() -> void:
 
 
 func _shockwave() -> void:
-	var tint := weapon.accent if weapon else Color(0.8, 0.65, 1.0)
-	var shock := _spawn_fx("shock", global_position, tint, 0.34, weapon.pulse_damage if weapon else 16, 1.0, 1.0)
+	var tint: Color = weapon.accent if weapon else Color(0.8, 0.65, 1.0)
+	var shock: LaneFx = _spawn_fx("shock", global_position, tint, 0.34, weapon.pulse_damage if weapon else 16, 1.0, 1.0)
 	if shock and weapon:
 		shock.radius = weapon.pulse_radius
 		shock.knockback = 34.0
@@ -745,25 +903,25 @@ func _claw_strike(target: Combatant) -> void:
 	if sprite:
 		sprite.flip_h = facing < 0.0
 	target.take_damage(attack_damage, global_position.x, false)
-	var hit_at := target.global_position + Vector2(0.0, -105.0 * target.visual_scale)
+	var hit_at: Vector2 = target.global_position + Vector2(0.0, -105.0 * target.visual_scale)
 	_spawn_fx("xslash", hit_at, weapon.accent if weapon else Color(0.85, 0.15, 0.2), 0.16, 0, facing, 0.9)
 	_on_melee_connected()
 
 
 func _lowest_on_screen() -> Combatant:
-	var camera := get_viewport().get_camera_2d()
-	var center_x := global_position.x
+	var camera: Camera2D = get_viewport().get_camera_2d()
+	var center_x: float = global_position.x
 	if camera:
 		center_x = camera.get_screen_center_position().x
 	var best: Combatant = null
-	var best_ratio := 2.0
+	var best_ratio: float = 2.0
 	for node in get_tree().get_nodes_in_group("enemies"):
-		var foe := node as Combatant
+		var foe: Combatant = node as Combatant
 		if foe == null or foe.dead:
 			continue
 		if absf(foe.global_position.x - center_x) > 680.0:
 			continue
-		var ratio := float(foe.hp) / float(maxi(foe.max_hp, 1))
+		var ratio: float = float(foe.hp) / float(maxi(foe.max_hp, 1))
 		if ratio < best_ratio:
 			best_ratio = ratio
 			best = foe
@@ -776,12 +934,12 @@ func _nearest_enemy() -> Combatant:
 
 func _nearest_enemy_in(max_dist: float) -> Combatant:
 	var best: Combatant = null
-	var best_d := max_dist
+	var best_d: float = max_dist
 	for node in get_tree().get_nodes_in_group("enemies"):
-		var foe := node as Combatant
+		var foe: Combatant = node as Combatant
 		if foe == null or foe.dead:
 			continue
-		var dist := absf(foe.global_position.x - global_position.x)
+		var dist: float = absf(foe.global_position.x - global_position.x)
 		if dist <= best_d:
 			best_d = dist
 			best = foe
@@ -790,12 +948,12 @@ func _nearest_enemy_in(max_dist: float) -> Combatant:
 
 func _lowest_injured_ally() -> HeroUnit:
 	var best: HeroUnit = null
-	var best_ratio := 0.999
+	var best_ratio: float = 0.999
 	for node in get_tree().get_nodes_in_group("heroes"):
-		var hero := node as HeroUnit
+		var hero: HeroUnit = node as HeroUnit
 		if hero == null or hero.stance == Stance.DOWN or hero.hp >= hero.max_hp:
 			continue
-		var ratio := float(hero.hp) / float(hero.max_hp)
+		var ratio: float = float(hero.hp) / float(hero.max_hp)
 		if ratio < best_ratio:
 			best_ratio = ratio
 			best = hero
@@ -803,10 +961,10 @@ func _lowest_injured_ally() -> HeroUnit:
 
 
 func _spawn_fx(fx_kind: String, at: Vector2, color: Color, fx_life: float, fx_damage: int = 0, fx_dir: float = 1.0, scale_mul: float = 1.0) -> LaneFx:
-	var parent := get_tree().get_first_node_in_group("bolts")
+	var parent: Node = get_tree().get_first_node_in_group("bolts")
 	if parent == null:
 		parent = self
-	var fx := LaneFx.new()
+	var fx: LaneFx = LaneFx.new()
 	parent.add_child(fx)
 	fx.setup(fx_kind, at, color, fx_life, fx_damage, fx_dir, scale_mul)
 	return fx
@@ -816,15 +974,33 @@ func _cancel_action() -> void:
 	_attack_target = null
 	_attacking_gate = false
 	_attack_elapsed = 0.0
+	_hurt_elapsed = 0.0
+	_rig_attack_active = false
+	_rig_hurt_active = false
 	_hit_fired = true
 	_claw_left = 0
 	_claw_target = null
-	if sprite and sprite.sprite_frames and sprite.animation == &"attack":
+	if rig_anim != null:
+		_play_rig(&"lifted" if is_airborne_or_lifted() else &"idle")
+	elif sprite and sprite.sprite_frames and sprite.animation == &"attack":
 		sprite.play(&"lifted" if is_airborne_or_lifted() else &"idle")
 
 
 func _update_anim() -> void:
-	if dead or sprite.sprite_frames == null:
+	if dead:
+		return
+	if rig_anim != null:
+		if is_airborne_or_lifted():
+			_play_rig(&"lifted")
+			return
+		if _rig_attack_active or _rig_hurt_active:
+			return
+		if absf(_vx) > 12.0:
+			_play_rig(&"walk")
+		else:
+			_play_rig(&"idle")
+		return
+	if sprite.sprite_frames == null:
 		return
 	if is_airborne_or_lifted():
 		_play(&"lifted")
@@ -833,52 +1009,52 @@ func _update_anim() -> void:
 
 
 func _apply_pose(delta: float) -> void:
-	if sprite == null:
-		return
 	_pose_t += delta
 	_recoil = lerpf(_recoil, 0.0, 1.0 - exp(-12.0 * delta))
 
+	if rig != null:
+		_apply_rig_pose(delta)
+		return
+	if sprite == null:
+		return
+
 	var anim_name: StringName = sprite.animation
-	var frame_size := int(_anim_frame_sizes.get(anim_name, 256))
-	var size_ratio := 256.0 / float(maxi(frame_size, 1))
+	var frame_size: int = int(_anim_frame_sizes.get(anim_name, 256))
+	var size_ratio: float = 256.0 / float(maxi(frame_size, 1))
 	sprite.offset = Vector2(0.0, -float(frame_size) * 0.5)
 
-	var target_lean := 0.0
-	var target_lunge := _recoil
-	var squash := 1.0
-	var lift := 0.0
-	var blend_rate := 16.0
+	var target_lean: float = 0.0
+	var target_lunge: float = _recoil
+	var squash: float = 1.0
+	var lift: float = 0.0
+	var blend_rate: float = 16.0
 
 	if dead:
 		target_lean = 0.15 * facing
 		squash = 0.96
 	elif dragging:
-		# Collar-dangling sway proportional to horizontal drag velocity + subtle suspended kick/bob
-		var vel_sway := clampf(_drag_vx * 0.00048, -0.36, 0.36)
-		var idle_sway := sin(_pose_t * 5.6) * 0.075
+		var vel_sway: float = clampf(_drag_vx * 0.00048, -0.36, 0.36)
+		var idle_sway: float = sin(_pose_t * 5.6) * 0.075
 		target_lean = vel_sway + idle_sway
-		# Offset horizontally opposite to pendulum angle so the collar stays anchored under the cursor
 		target_lunge = -sin(target_lean) * (92.0 * visual_scale)
 		lift = sin(_pose_t * 11.2) * 4.5
 		squash = 1.05 + sin(_pose_t * 11.2) * 0.03
 		blend_rate = 20.0
 	elif airborne:
-		var fall_stretch := clampf(_vy / 950.0, 0.0, 0.12)
+		var fall_stretch: float = clampf(_vy / 950.0, 0.0, 0.12)
 		target_lean = clampf(_drag_vx * 0.00025, -0.18, 0.18)
 		target_lunge = 0.0
 		squash = 1.06 + fall_stretch
 		blend_rate = 18.0
 	elif sprite.animation == &"attack" and sprite.is_playing():
 		if has_strip_for(&"attack"):
-			# Light polish when real multi-frame strip is present
 			target_lean = 0.06 * facing if sprite.frame >= impact_frame else -0.05 * facing
 			target_lunge = 8.0 * facing if sprite.frame == impact_frame else 0.0
 			squash = 1.03 if sprite.frame == impact_frame else 1.0
 			blend_rate = 22.0
 		else:
-			# Unmistakable Slow -> Fast -> Slow 3-beat timing on single sprite
 			if _attack_elapsed < 0.28:
-				var t_coil := ease(clampf(_attack_elapsed / 0.28, 0.0, 1.0), 0.55)
+				var t_coil: float = ease(clampf(_attack_elapsed / 0.28, 0.0, 1.0), 0.55)
 				target_lean = lerpf(0.0, -0.32, t_coil) * facing
 				target_lunge = lerpf(0.0, -20.0, t_coil) * facing
 				squash = lerpf(1.0, 0.85, t_coil)
@@ -891,16 +1067,16 @@ func _apply_pose(delta: float) -> void:
 				lift = -4.0
 				blend_rate = 28.0
 			elif _attack_elapsed < 0.45:
-				var t_snap := clampf((_attack_elapsed - 0.33) / 0.12, 0.0, 1.0)
-				var fast := 1.0 - pow(1.0 - t_snap, 3.0)
+				var t_snap: float = clampf((_attack_elapsed - 0.33) / 0.12, 0.0, 1.0)
+				var fast: float = 1.0 - pow(1.0 - t_snap, 3.0)
 				target_lean = lerpf(-0.34, 0.36, fast) * facing
 				target_lunge = lerpf(-22.0, 34.0, fast) * facing
 				squash = lerpf(0.84, 1.13, fast)
 				lift = -sin(t_snap * PI) * 14.0
 				blend_rate = 42.0
 			else:
-				var t_settle := clampf((_attack_elapsed - 0.45) / 0.35, 0.0, 1.0)
-				var settle := 1.0 - pow(1.0 - t_settle, 2.2)
+				var t_settle: float = clampf((_attack_elapsed - 0.45) / 0.35, 0.0, 1.0)
+				var settle: float = 1.0 - pow(1.0 - t_settle, 2.2)
 				target_lean = lerpf(0.36, 0.0, settle) * facing
 				target_lunge = lerpf(34.0, 0.0, settle) * facing
 				squash = lerpf(1.13, 1.0, settle)
@@ -912,9 +1088,8 @@ func _apply_pose(delta: float) -> void:
 			lift = -absf(sin(_pose_t * 7.8)) * 3.0
 			squash = 1.0
 		else:
-			# Clear rhythmic step hop + slight forward lean matching calm ~80 px/s march
-			var step_phase := _pose_t * 7.8
-			var hop := pow(absf(sin(step_phase)), 0.75) * 12.0
+			var step_phase: float = _pose_t * 7.8
+			var hop: float = pow(absf(sin(step_phase)), 0.75) * 12.0
 			lift = -hop
 			target_lean = 0.13 * signf(_vx) + sin(step_phase) * 0.04
 			squash = 1.0 + sin(step_phase * 2.0 - 0.6) * 0.055
@@ -922,18 +1097,56 @@ func _apply_pose(delta: float) -> void:
 		squash = 1.0 + sin(_pose_t * 2.4) * 0.032
 
 	if _land_squash > 0.0 and not is_airborne_or_lifted():
-		var lt := clampf(_land_squash / 0.22, 0.0, 1.0)
-		var compress := sin(lt * PI) * 0.22
+		var lt: float = clampf(_land_squash / 0.22, 0.0, 1.0)
+		var compress: float = sin(lt * PI) * 0.22
 		squash *= (1.0 - compress)
 		lift = 0.0
 
-	var blend := 1.0 - exp(-blend_rate * delta)
+	var blend: float = 1.0 - exp(-blend_rate * delta)
 	_lean = lerpf(_lean, target_lean, blend)
 	_lunge = lerpf(_lunge, target_lunge, blend)
-	var base_scale := visual_scale * size_ratio
+	var base_scale: float = visual_scale * size_ratio
 	sprite.position = Vector2(_lunge, lift)
 	sprite.rotation = _lean
 	sprite.scale = Vector2(base_scale / squash, base_scale * squash)
+
+
+func _apply_rig_pose(delta: float) -> void:
+	var target_lean: float = 0.0
+	var target_lunge: float = _recoil
+	var squash: float = 1.0
+	var lift: float = 0.0
+	var blend_rate: float = 18.0
+
+	if dragging:
+		# Collar-dangling pendulum sway proportional to horizontal drag velocity
+		var vel_sway: float = clampf(_drag_vx * 0.00048, -0.36, 0.36)
+		var idle_sway: float = sin(_pose_t * 5.6) * 0.06
+		target_lean = vel_sway + idle_sway
+		target_lunge = -sin(target_lean) * 66.0
+		lift = sin(_pose_t * 10.0) * 3.5
+		squash = 1.03
+		blend_rate = 20.0
+	elif airborne:
+		var fall_stretch: float = clampf(_vy / 1000.0, 0.0, 0.10)
+		target_lean = clampf(_drag_vx * 0.00022, -0.16, 0.16)
+		target_lunge = 0.0
+		squash = 1.04 + fall_stretch
+		blend_rate = 18.0
+
+	if _land_squash > 0.0 and not is_airborne_or_lifted():
+		var lt: float = clampf(_land_squash / 0.22, 0.0, 1.0)
+		var compress: float = sin(lt * PI) * 0.22
+		squash *= (1.0 - compress)
+		lift = 0.0
+
+	var blend: float = 1.0 - exp(-blend_rate * delta)
+	_lean = lerpf(_lean, target_lean, blend)
+	_lunge = lerpf(_lunge, target_lunge, blend)
+	var face_sign: float = 1.0 if facing >= 0.0 else -1.0
+	rig.position = Vector2(_lunge, lift)
+	rig.rotation = _lean
+	rig.scale = Vector2((_rig_base_scale / squash) * face_sign, _rig_base_scale * squash)
 
 
 func _hurt_iframe(heavy: bool) -> float:
@@ -970,19 +1183,23 @@ func _die() -> void:
 	dead = true
 	dragging = false
 	airborne = false
+	_rig_attack_active = false
+	_rig_hurt_active = false
 	_vy = 0.0
 	hp = 0
 	stance = Stance.DOWN
 	revive_left = CombatRules.REVIVE_SECONDS
 	_revive_shown = int(ceili(revive_left))
 	_cancel_action()
-	if sprite.sprite_frames:
+	if rig_anim != null:
+		_play_rig(&"death", true)
+	elif sprite.sprite_frames:
 		sprite.play(&"death")
 	health_changed.emit(hp, max_hp)
 	vitals_changed.emit(self)
 	stance_changed.emit(self)
 	revive_second_changed.emit(self, _revive_shown)
-	var stage := get_tree().get_first_node_in_group("stage")
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage and stage.has_method("cancel_drag"):
 		stage.cancel_drag(self)
 
@@ -1001,16 +1218,16 @@ func _slot_badge_color() -> Color:
 
 func _draw() -> void:
 	super._draw()
-	var ground_dy := maxf(_ground_y - global_position.y, 0.0)
+	var ground_dy: float = maxf(_ground_y - global_position.y, 0.0)
 	if not dead and max_mp > 0:
-		var mp_w := 58.0
-		var mp_ratio := clampf(mp / float(max_mp), 0.0, 1.0)
+		var mp_w: float = 58.0
+		var mp_ratio: float = clampf(mp / float(max_mp), 0.0, 1.0)
 		draw_rect(Rect2(-mp_w * 0.5, 14.0, mp_w, 2.0), Color(0.06, 0.1, 0.18, 0.85))
 		if mp_ratio > 0.0:
 			draw_rect(Rect2(-mp_w * 0.5, 14.0, mp_w * mp_ratio, 2.0), Color(0.32, 0.68, 1.0))
-	var by := -236.0 * visual_scale - 23.0
-	var badge_col := _slot_badge_color()
-	var diamond := PackedVector2Array([
+	var by: float = -236.0 * visual_scale - 23.0
+	var badge_col: Color = _slot_badge_color()
+	var diamond: PackedVector2Array = PackedVector2Array([
 		Vector2(0.0, by - 12.0),
 		Vector2(13.0, by),
 		Vector2(0.0, by + 13.0),
@@ -1027,7 +1244,7 @@ func _draw() -> void:
 		draw_arc(Vector2(0.0, ground_dy), 24.0, 0.0, TAU, 24, Color(0.42, 0.92, 0.65, 0.55), 2.0, true)
 	if is_airborne_or_lifted():
 		# Pinned landing marker on the road directly beneath the hero at (hero.x, ground_y)
-		var pulse := 0.45 + 0.25 * sin(_pose_t * 8.0)
+		var pulse: float = 0.45 + 0.25 * sin(_pose_t * 8.0)
 		draw_set_transform(Vector2(0.0, ground_dy), 0.0, Vector2(1.0, 0.34))
 		draw_arc(Vector2.ZERO, 36.0, 0.0, TAU, 32, Color(0.95, 0.88, 0.45, pulse), 3.0, true)
 		draw_arc(Vector2.ZERO, 20.0, 0.0, TAU, 24, Color(1, 1, 1, pulse * 0.55), 1.8, true)

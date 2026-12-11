@@ -447,7 +447,7 @@ func _wire_focus(menu: Button) -> void:
 		if not button.disabled:
 			active.append(button)
 	for i in active.size():
-		var button := active[i]
+		var button: Button = active[i]
 		if i > 0:
 			button.focus_neighbor_left = active[i - 1].get_path()
 			active[i - 1].focus_neighbor_right = button.get_path()
@@ -457,7 +457,7 @@ func _wire_focus(menu: Button) -> void:
 		menu.focus_neighbor_left = menu.get_path()
 		menu.focus_neighbor_right = menu.get_path()
 		return
-	var last := active[active.size() - 1]
+	var last: Button = active[active.size() - 1]
 	last.focus_neighbor_right = menu.get_path()
 	menu.focus_neighbor_left = last.get_path()
 	menu.focus_neighbor_right = active[0].get_path()

@@ -14,9 +14,9 @@ const ARENA_AT := 2160.0
 const BOSS_AHEAD := 560.0
 
 const STAGE_WAVES: Array = [
-	{"trigger_x": 620.0, "label": "Wave 1 / 3", "enemies": ["skeleton", "skeleton"]},
-	{"trigger_x": 1020.0, "label": "Wave 2 / 3", "enemies": ["skeleton", "cultist", "skeleton"]},
-	{"trigger_x": 1400.0, "label": "Final Wave", "enemies": ["skeleton", "skeleton", "cultist"]},
+	{"trigger_x": 620.0, "label": "Wave 1 / 3", "enemies": ["jiangshi", "jiangshi"]},
+	{"trigger_x": 1020.0, "label": "Wave 2 / 3", "enemies": ["jiangshi", "jiangshi", "jiangshi"]},
+	{"trigger_x": 1400.0, "label": "Final Wave", "enemies": ["jiangshi", "jiangshi", "jiangshi"]},
 ]
 
 enum Phase { MARCH, TRASH, ADVANCE, GATE, BOSS, VICTORY }
@@ -447,11 +447,11 @@ func _on_enemy_died(unit: Combatant) -> void:
 		return
 	gold += foe.gold_value
 	var before := level
-	var result := CombatRules.add_exp(level, exp, foe.exp_value)
-	level = int(result.level)
-	exp = int(result.current)
+	var result: Dictionary = CombatRules.add_exp(level, exp, foe.exp_value)
+	level = int(result["level"])
+	exp = int(result["current"])
 	gold_changed.emit(gold)
-	exp_changed.emit(level, exp, int(result.needed))
+	exp_changed.emit(level, exp, int(result["needed"]))
 	if level > before:
 		for hero in heroes:
 			if hero.stance != HeroUnit.Stance.DOWN:

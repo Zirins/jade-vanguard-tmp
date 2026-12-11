@@ -44,34 +44,35 @@ func _load_texture(path: String) -> Texture2D:
 	if path == "":
 		return null
 	if ResourceLoader.exists(path):
-		var res := load(path)
+		var res: Resource = load(path)
 		if res is Texture2D:
 			return res as Texture2D
 	if FileAccess.file_exists(path):
-		var img := Image.load_from_file(ProjectSettings.globalize_path(path))
+		var img: Image = Image.load_from_file(ProjectSettings.globalize_path(path))
 		if img != null and not img.is_empty():
 			return ImageTexture.create_from_image(img)
 	return null
 
 
 func _build_hero_with_strips(strip_dir: String, fallback_path: String, out_path: String) -> Error:
-	var fallback_tex := _load_texture(fallback_path)
+	var fallback_tex: Texture2D = _load_texture(fallback_path)
 	if fallback_tex == null:
 		push_error("Missing hero sprite %s" % fallback_path)
 		return ERR_FILE_NOT_FOUND
-	var frames := SpriteFrames.new()
+	var frames: SpriteFrames = SpriteFrames.new()
 	if frames.has_animation(&"default"):
 		frames.remove_animation(&"default")
 
-	for spec in HERO_STRIP_SPECS:
+	for item in HERO_STRIP_SPECS:
+		var spec: Dictionary = item
 		var anim_name: StringName = spec["name"]
-		var strip_file: String = spec["file"]
+		var strip_file: String = String(spec["file"])
 		var is_loop: bool = bool(spec["loop"])
 		var speed: float = float(spec["speed"])
 		frames.add_animation(anim_name)
 		frames.set_animation_loop(anim_name, is_loop)
 
-		var strip_path := "%s/%s" % [strip_dir, strip_file]
+		var strip_path: String = "%s/%s" % [strip_dir, strip_file]
 		var strip_tex := _load_texture(strip_path)
 		if strip_tex != null and strip_tex.get_height() > 0:
 			var frame_size := strip_tex.get_height()

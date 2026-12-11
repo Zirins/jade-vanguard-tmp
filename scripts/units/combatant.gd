@@ -68,8 +68,8 @@ func take_damage(amount: int, source_x: float, heavy: bool) -> void:
 	else:
 		if next_iframe > 0.0:
 			iframe = next_iframe
-		if sprite and sprite.sprite_frames and not _suppress_hurt():
-			sprite.play(&"hurt")
+		if not _suppress_hurt():
+			_play_hurt_anim()
 
 
 func receive_heal(amount: int) -> void:
@@ -83,21 +83,30 @@ func receive_heal(amount: int) -> void:
 
 
 func float_text(text: String, color: Color, big: bool = false) -> void:
-	var stage := get_tree().get_first_node_in_group("stage")
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage and stage.has_method("spawn_floater"):
-		var lift := -minf(215.0 * visual_scale, 265.0) - 10.0
-		var jitter := Vector2(randf_range(-26.0, 26.0), lift + randf_range(-10.0, 12.0))
+		var lift: float = -minf(215.0 * visual_scale, 265.0) - 10.0
+		var jitter: Vector2 = Vector2(randf_range(-26.0, 26.0), lift + randf_range(-10.0, 12.0))
 		stage.spawn_floater(global_position + jitter, text, color, big)
 
 
 func _spawn_hit_spark() -> void:
-	var parent := get_tree().get_first_node_in_group("bolts")
+	var parent: Node = get_tree().get_first_node_in_group("bolts")
 	if parent == null:
 		return
-	var spark := LaneFx.new()
+	var spark: LaneFx = LaneFx.new()
 	parent.add_child(spark)
-	var at := global_position + Vector2(randf_range(-10.0, 10.0), -110.0 * visual_scale)
+	var at: Vector2 = global_position + Vector2(randf_range(-10.0, 10.0), -110.0 * visual_scale)
 	spark.setup("spark", at, Color(1.0, 0.86, 0.5), 0.14, 0, facing, 0.95)
+
+
+func _visual_node() -> CanvasItem:
+	return sprite
+
+
+func _play_hurt_anim() -> void:
+	if sprite and sprite.sprite_frames:
+		sprite.play(&"hurt")
 
 
 func _setup_visual() -> void:
@@ -223,13 +232,13 @@ func _hit_valid(target: Combatant) -> bool:
 
 
 func _spawn_bolt(target: Combatant) -> void:
-	var bolt := BOLT_SCENE.instantiate()
-	var root := get_tree().get_first_node_in_group("bolts")
+	var bolt: Node = BOLT_SCENE.instantiate()
+	var root: Node = get_tree().get_first_node_in_group("bolts")
 	if root == null:
 		root = get_parent()
 	root.add_child(bolt)
-	var dir := -1.0 if target.global_position.x < global_position.x else 1.0
-	var origin := global_position + Vector2(dir * 32.0 * visual_scale, -110.0 * visual_scale)
+	var dir: float = -1.0 if target.global_position.x < global_position.x else 1.0
+	var origin: Vector2 = global_position + Vector2(dir * 32.0 * visual_scale, -110.0 * visual_scale)
 	bolt.setup(origin, target, attack_damage, bolt_color, bolt_speed)
 
 
@@ -255,14 +264,17 @@ func _update_anim() -> void:
 
 
 func _flash(heavy: bool) -> void:
-	var stage := get_tree().get_first_node_in_group("stage")
-	if stage and stage.has_method("allows_bright_flash") and not stage.allows_bright_flash():
+	var stage: Node = get_tree().get_first_node_in_group("stage")
+	if stage and stage.has_method("allows_bright_flash") and not bool(stage.allows_bright_flash()):
+		return
+	var target_node: CanvasItem = _visual_node()
+	if target_node == null:
 		return
 	if _flash_tween:
 		_flash_tween.kill()
-	sprite.modulate = _hit_flash_color(heavy)
+	target_node.modulate = _hit_flash_color(heavy)
 	_flash_tween = create_tween()
-	_flash_tween.tween_property(sprite, "modulate", Color.WHITE, 0.16)
+	_flash_tween.tween_property(target_node, "modulate", Color.WHITE, 0.16)
 
 
 func _punch_visual(dir: float) -> void:
@@ -302,7 +314,7 @@ func _on_healed() -> void:
 
 
 func _on_melee_connected() -> void:
-	var stage := get_tree().get_first_node_in_group("stage")
+	var stage: Node = get_tree().get_first_node_in_group("stage")
 	if stage and stage.has_method("on_light_hit"):
 		stage.on_light_hit()
 
