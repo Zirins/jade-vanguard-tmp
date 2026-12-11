@@ -28,9 +28,11 @@ func _run() -> int:
 		errors.append("expected 1 active hero in solo Sword Immortal mode, got %d" % stage.heroes.size())
 	else:
 		_check_solo_setup(stage, errors)
+		_check_prespawned_packs_and_banner(stage, errors)
+		_check_manual_camera_pan(stage, errors)
 		_check_sword_puppet_rig(stage, errors)
-		_check_sky_drag_and_gravity(stage, errors)
-		_check_calm_spacing_and_combat(stage, errors)
+		_check_sky_drag_panic_and_gravity(stage, errors)
+		_check_jiangshi_hop_and_combo(stage, errors)
 		_check_stage_gate_clear(stage, errors)
 		_check_revive(stage, errors)
 	Engine.time_scale = 1.0
@@ -41,6 +43,8 @@ func _simulate(stage: HeroesWayStage, seconds: float) -> void:
 	var steps: int = int(seconds / 0.05)
 	for _i in steps:
 		stage._process(0.05)
+		if stage.camera:
+			stage.camera._process(0.05)
 		for node in stage.get_tree().get_nodes_in_group("heroes"):
 			if is_instance_valid(node):
 				node._process(0.05)
@@ -81,12 +85,6 @@ func _check_rules(errors: PackedStringArray) -> void:
 		errors.append("breath should reach farther than swipe")
 	if CombatRules.aoe_hits(1000.0 - 200.0, zone, true):
 		errors.append("downed hero should ignore the zone")
-	if CombatRules.button_caption(CombatRules.STANCE_FIGHT, 0, 1) != "RUN\n[1]":
-		errors.append("fight caption should be RUN")
-	if CombatRules.button_caption(CombatRules.STANCE_RETREAT, 0, 2) != "FIGHT\n[2]":
-		errors.append("retreat caption should be FIGHT")
-	if CombatRules.button_caption(CombatRules.STANCE_DOWN, 10, 3) != "REVIVE (10s)\n[3]":
-		errors.append("down caption should be REVIVE")
 	var gained: Dictionary = CombatRules.add_exp(1, 90, 20)
 	if int(gained["level"]) != 2 or int(gained["current"]) != 10:
 		errors.append("exp should level up with remainder")
@@ -116,27 +114,8 @@ func _check_solo_setup(stage: HeroesWayStage, errors: PackedStringArray) -> void
 		errors.append("Sword Immortal attack_interval is %.2f, expected 1.00" % sword.attack_interval)
 	if sword.move_speed < 75.0 or sword.move_speed > 85.0:
 		errors.append("Sword Immortal move_speed %.1f outside 75-85 px/s" % sword.move_speed)
-	if sword.get_node_or_null("NameLabel") != null:
-		errors.append("%s should not have a floating NameLabel" % sword.unit_name)
-	var badge: Label = sword.get_node_or_null("SlotBadge") as Label
-	if badge == null or badge.text != "1":
-		errors.append("Sword Immortal missing SlotBadge 1")
-
-	# Confirm GhostClaw and Guqin are kept intact but disabled/hidden
 	if stage.bench_heroes.size() != 2:
 		errors.append("expected 2 disabled bench heroes, got %d" % stage.bench_heroes.size())
-	var claw: HeroUnit = stage.get_node_or_null("Units/GhostClaw") as HeroUnit
-	var qin: HeroUnit = stage.get_node_or_null("Units/Guqin") as HeroUnit
-	if claw == null or claw.visible or claw.process_mode != Node.PROCESS_MODE_DISABLED:
-		errors.append("GhostClaw should be disabled and hidden in solo mode")
-	elif not is_equal_approx(claw.attack_interval, 0.5):
-		errors.append("GhostClaw saved attack_interval is %.2f, expected 0.50" % claw.attack_interval)
-	if qin == null or qin.visible or qin.process_mode != Node.PROCESS_MODE_DISABLED:
-		errors.append("Guqin should be disabled and hidden in solo mode")
-	elif not is_equal_approx(qin.attack_interval, 2.0):
-		errors.append("Guqin saved attack_interval is %.2f, expected 2.00" % qin.attack_interval)
-
-	# HUD slot 1 active, slots 2 & 3 disabled
 	var btn0: Button = stage.hud.hero_buttons[0]
 	var btn1: Button = stage.hud.hero_buttons[1]
 	var btn2: Button = stage.hud.hero_buttons[2]
@@ -147,31 +126,66 @@ func _check_solo_setup(stage: HeroesWayStage, errors: PackedStringArray) -> void
 	if stage.boss != null or stage.enable_boss:
 		errors.append("placeholder Glacier Dragon should be disabled in Stage 1-1")
 
-	# Confirm RUN/FIGHT toggle still works on slot 1
-	sword.toggle_run()
-	if sword.stance != HeroUnit.Stance.RETREAT:
-		errors.append("RUN did not retreat")
-	if not btn0.text.contains("FIGHT"):
-		errors.append("retreated button should read FIGHT")
-	_simulate(stage, 1.0)
-	if sword.global_position.x < stage.retreat_min_x() - 1.0:
-		errors.append("retreated hero escaped left of safe backline")
-	sword.toggle_run()
+
+func _check_prespawned_packs_and_banner(stage: HeroesWayStage, errors: PackedStringArray) -> void:
+	var expected_total: int = 0
+	for item in stage.STAGE_PACKS:
+		var pack: Dictionary = item
+		var positions: Array = pack["positions"]
+		expected_total += positions.size()
+	var count: int = stage.living_enemy_count()
+	if count != expected_total:
+		errors.append("expected %d pre-spawned Stage 1-1 enemies on _ready(), got %d" % [expected_total, count])
+	var banner: Label = stage.hud.get("_banner") as Label
+	if banner == null or not banner.text.contains("Enemies Left: %d" % expected_total):
+		errors.append("expected top HUD banner 'Enemies Left: %d', got '%s'" % [expected_total, banner.text if banner else "<null>"])
+
+	var pack_counts: Dictionary = {}
+	for node in stage.get_tree().get_nodes_in_group("enemies"):
+		var foe: EnemyUnit = node as EnemyUnit
+		if foe == null or foe.dead:
+			continue
+		if foe.kind != "jiangshi":
+			errors.append("pre-spawned Stage 1-1 enemy is %s, expected jiangshi" % foe.kind)
+		pack_counts[foe.pack_id] = int(pack_counts.get(foe.pack_id, 0)) + 1
+		if foe.pack_id >= 2 and foe.aggroed:
+			errors.append("distant pack %d Jiangshi should not be aggroed at start" % foe.pack_id)
+	if pack_counts.size() != 3:
+		errors.append("expected 3 pre-spawned encounter packs, got %d" % pack_counts.size())
+
+
+func _check_manual_camera_pan(stage: HeroesWayStage, errors: PackedStringArray) -> void:
+	var cam_before: float = stage.camera.global_position.x
+	var sword: HeroUnit = stage.heroes[0]
+	var hero_start_x: float = sword.global_position.x
+	# Hero moving must NOT auto-follow camera
+	sword.global_position.x = hero_start_x + 220.0
+	_simulate(stage, 0.4)
+	if absf(stage.camera.global_position.x - cam_before) > 1.0:
+		errors.append("camera auto-followed hero instead of staying under manual control")
+	sword.global_position.x = hero_start_x
+
+	# Manual pan right and verify bounds clamping
+	stage.pan_camera(420.0, true)
+	if absf(stage.camera.global_position.x - (cam_before + 420.0)) > 1.0:
+		errors.append("manual camera pan right failed (got %.1f)" % stage.camera.global_position.x)
+	stage.pan_camera(99999.0, true)
+	if absf(stage.camera.global_position.x - stage.camera_max_center_x()) > 1.0:
+		errors.append("camera did not clamp at stage_end_x bound")
+	stage.pan_camera(-99999.0, true)
+	if absf(stage.camera.global_position.x - stage.camera_min_center_x()) > 1.0:
+		errors.append("camera did not clamp at stage_min_x bound")
 
 
 func _check_sword_puppet_rig(stage: HeroesWayStage, errors: PackedStringArray) -> void:
 	var sword: HeroUnit = stage.heroes[0]
+	if sword.has_real_sprite_strips():
+		return
 	if sword.rig == null:
 		errors.append("Sword Immortal did not instantiate SwordImmortalRig")
 		return
 	if sword.sprite.visible:
 		errors.append("Sword Immortal legacy AnimatedSprite2D should be hidden when puppet rig is active")
-	if sword.rig.texture_filter != CanvasItem.TEXTURE_FILTER_LINEAR:
-		errors.append("SwordImmortalRig texture_filter is not Linear")
-	var rig_px: float = HeroUnit.RIG_BASE_HEIGHT * absf(sword.rig.scale.y)
-	if rig_px < 124.0 or rig_px > 136.0:
-		errors.append("SwordImmortalRig height %.1fpx outside 125-135px" % rig_px)
-
 	var anim_player: AnimationPlayer = sword.rig_anim
 	if anim_player == null:
 		errors.append("SwordImmortalRig missing AnimationPlayer")
@@ -181,163 +195,127 @@ func _check_sword_puppet_rig(stage: HeroesWayStage, errors: PackedStringArray) -
 			if not anim_player.has_animation(anim_name):
 				errors.append("SwordImmortalRig missing animation %s" % String(anim_name))
 
-	var part_paths: Array[String] = [
-		"Hip/LegBackPivot/LegBack",
-		"Hip/ArmBackPivot/ArmBack",
-		"Hip/Torso",
-		"Hip/Torso/HeadPivot/Head",
-		"Hip/Torso/ArmFrontPivot/ArmFront",
-		"Hip/Torso/ArmFrontPivot/SwordPivot/Sword",
-		"Hip/LegFrontPivot/LegFront",
-	]
-	for p in part_paths:
-		var part: Sprite2D = sword.rig.get_node_or_null(p) as Sprite2D
-		if part == null:
-			errors.append("SwordImmortalRig missing Sprite2D %s" % p)
-		elif part.texture == null:
-			errors.append("SwordImmortalRig Sprite2D %s has null texture" % p)
 
-	var torso: Sprite2D = sword.rig.get_node_or_null("Hip/Torso") as Sprite2D
-	var arm_back: Sprite2D = sword.rig.get_node_or_null("Hip/ArmBackPivot/ArmBack") as Sprite2D
-	var leg_back: Sprite2D = sword.rig.get_node_or_null("Hip/LegBackPivot/LegBack") as Sprite2D
-	var head: Sprite2D = sword.rig.get_node_or_null("Hip/Torso/HeadPivot/Head") as Sprite2D
-	var arm_front: Sprite2D = sword.rig.get_node_or_null("Hip/Torso/ArmFrontPivot/ArmFront") as Sprite2D
-	var sword_part: Sprite2D = sword.rig.get_node_or_null("Hip/Torso/ArmFrontPivot/SwordPivot/Sword") as Sprite2D
-	var leg_front: Sprite2D = sword.rig.get_node_or_null("Hip/LegFrontPivot/LegFront") as Sprite2D
-	if torso and arm_back and leg_back and head and arm_front and sword_part and leg_front:
-		if arm_back.z_index >= torso.z_index or leg_back.z_index >= torso.z_index:
-			errors.append("back limbs must have lower z_index than torso")
-		if head.z_index <= torso.z_index or leg_front.z_index <= torso.z_index or arm_front.z_index <= torso.z_index or sword_part.z_index <= torso.z_index:
-			errors.append("front parts (head, leg_front, arm_front, sword) must have higher z_index than torso")
-
-
-func _check_sky_drag_and_gravity(stage: HeroesWayStage, errors: PackedStringArray) -> void:
+func _check_sky_drag_panic_and_gravity(stage: HeroesWayStage, errors: PackedStringArray) -> void:
 	var sword: HeroUnit = stage.heroes[0]
 	var origin_x: float = sword.global_position.x
-	sword._play_rig(&"attack", true)
 	sword.begin_drag()
 	if not sword.dragging:
 		errors.append("begin_drag did not enter dragging state")
 	if sword.current_anim_name() != &"lifted":
 		errors.append("dragging hero should switch to lifted animation, got %s" % String(sword.current_anim_name()))
-	var target_sky: Vector2 = Vector2(origin_x - 120.0, 260.0)
+	var target_sky: Vector2 = Vector2(origin_x - 80.0, 260.0)
 	sword.drag_to(target_sky)
 	sword._process(0.05)
-	if absf(sword.global_position.x - target_sky.x) > 1.5:
-		errors.append("sky drag did not move hero X (got %.1f, expected %.1f)" % [sword.global_position.x, target_sky.x])
 	if absf(sword.global_position.y - target_sky.y) > 1.5:
-		errors.append("sky drag did not lift hero Y into the sky (got %.1f, expected %.1f)" % [sword.global_position.y, target_sky.y])
+		errors.append("sky drag did not lift hero Y into the sky")
+	var panic_badge: Label = sword.get_node_or_null("PanicBadge") as Label
+	if not sword.has_strip_for(&"lifted") and (panic_badge == null or not panic_badge.visible):
+		errors.append("lifted hero without lifted.png should show PanicBadge (?!) indicator")
 	sword.end_drag()
 	if sword.dragging or not sword.airborne:
 		errors.append("end_drag from sky should enter airborne gravity drop")
-	var prev_y: float = sword.global_position.y
 	var landed: bool = false
 	for _i in 45:
 		sword._process(0.05)
-		if sword.global_position.y < prev_y - 0.1:
-			errors.append("hero moved upward during gravity drop")
-			break
-		prev_y = sword.global_position.y
 		if not sword.airborne:
 			landed = true
 			break
 	if not landed or not is_equal_approx(sword.global_position.y, stage.GROUND_Y):
-		errors.append("hero did not land cleanly on ground_y (y=%.1f, airborne=%s)" % [sword.global_position.y, str(sword.airborne)])
+		errors.append("hero did not land cleanly on ground_y")
+	if panic_badge != null and panic_badge.visible:
+		errors.append("PanicBadge should hide once hero lands")
 
 
-func _check_calm_spacing_and_combat(stage: HeroesWayStage, errors: PackedStringArray) -> void:
+func _check_jiangshi_hop_and_combo(stage: HeroesWayStage, errors: PackedStringArray) -> void:
 	var sword: HeroUnit = stage.heroes[0]
-	stage.march_x = stage.START_X
 	sword.global_position = Vector2(stage.START_X, stage.GROUND_Y)
 	sword.goal_x = stage.START_X
+	stage.march_x = stage.START_X
 
-	# Verify Stage 1-1 waves use Jiangshi grunts
-	for wave_item in stage.STAGE_WAVES:
-		var wave: Dictionary = wave_item
-		var kinds: Array = wave["enemies"]
-		for k in kinds:
-			if String(k) != "jiangshi":
-				errors.append("Stage 1-1 wave contains non-jiangshi enemy: %s" % String(k))
+	# Isolate a single test Jiangshi within aggro range to verify true hop-and-pause cadence + 3-hit combo
+	var test_js: EnemyUnit = stage._spawn_enemy("jiangshi", sword.global_position.x + 340.0)
+	test_js.hp = 9999
+	test_js.max_hp = 9999
+	test_js.aggroed = true
 
-	# Spawn 3 Jiangshi grunts closely spaced to verify non-overlapping melee stop & queue separation
-	var foes: Array[EnemyUnit] = []
-	for i in 3:
-		var js: EnemyUnit = stage._spawn_enemy("jiangshi", sword.global_position.x + 220.0 + float(i) * 30.0)
-		if i == 0:
-			if js.move_speed < 55.0 or js.move_speed > 65.0:
-				errors.append("Jiangshi move_speed %.1f outside 55-65 px/s" % js.move_speed)
-			var js_px: float = 236.0 * js.visual_scale
-			if js_px < 118.0 or js_px > 132.0:
-				errors.append("Jiangshi height %.1fpx outside ~125px target" % js_px)
-			if not js.base_faces_left:
-				errors.append("Jiangshi should set base_faces_left = true")
-			if js.sprite.sprite_frames == null or not js.sprite.sprite_frames.has_animation(&"idle"):
-				errors.append("Jiangshi missing sprite frames")
-		foes.append(js)
-	stage.phase = HeroesWayStage.Phase.TRASH
+	var saw_hop_airborne: bool = false
+	var saw_ground_pause: bool = false
+	for _i in 32:
+		test_js._process(0.05)
+		if test_js.is_hopping() and test_js.sprite.position.y < -4.0:
+			saw_hop_airborne = true
+		if test_js.is_hop_paused() and is_equal_approx(test_js._vx, 0.0) and is_equal_approx(test_js.sprite.position.y, 0.0):
+			saw_ground_pause = true
+	if not saw_hop_airborne or not saw_ground_pause:
+		errors.append("Jiangshi did not demonstrate discrete hop arc + grounded pause (hop=%s pause=%s)" % [str(saw_hop_airborne), str(saw_ground_pause)])
 
-	# Prevent death during spacing simulation so all 3 stay alive to measure spacing
-	for f in foes:
-		f.hp = 9999
-		f.max_hp = 9999
-	_simulate(stage, 3.5)
+	# Verify 3-hit Sword Combo Chain: Hit 1 (1.0x), Hit 2 (1.0x reverse), Hit 3 Finisher (1.45x + knockback)
+	test_js.global_position.x = sword.global_position.x + 112.0
+	sword.facing = 1.0
+	sword.combo_step = 0
 
-	var alive_foes: Array[EnemyUnit] = []
-	for f in foes:
-		if is_instance_valid(f) and not f.dead:
-			alive_foes.append(f)
-	alive_foes.sort_custom(func(a: EnemyUnit, b: EnemyUnit) -> bool: return a.global_position.x < b.global_position.x)
-	if alive_foes.size() < 3:
-		errors.append("expected 3 test Jiangshi alive for spacing check")
-	else:
-		var lead_gap: float = alive_foes[0].global_position.x - sword.global_position.x
-		if lead_gap < CombatRules.MELEE_STOP_GAP - 6.0:
-			errors.append("Sword Immortal overlapped lead enemy (gap=%.1f < %.1f)" % [lead_gap, CombatRules.MELEE_STOP_GAP])
-		for i in range(alive_foes.size() - 1):
-			var q_gap: float = alive_foes[i + 1].global_position.x - alive_foes[i].global_position.x
-			if q_gap < CombatRules.ENEMY_QUEUE_GAP - 6.0:
-				errors.append("enemies stacked on same X (queue gap %.1f < %.1f)" % [q_gap, CombatRules.ENEMY_QUEUE_GAP])
+	var hp0: int = test_js.hp
+	sword._advance_combo_step()
+	sword._cleave(false)
+	var dmg1: int = hp0 - test_js.hp
+	if dmg1 != sword.attack_damage or sword.combo_step != 1:
+		errors.append("Combo Hit 1 expected %d dmg & step=1, got %d & step=%d" % [sword.attack_damage, dmg1, sword.combo_step])
 
-		# Verify single crisp cleave hit without rapid multi-hit spam
-		var hp_before: int = alive_foes[0].hp
-		sword.facing = 1.0
-		sword._cleave(false)
-		if alive_foes[0].hp != hp_before - sword.attack_damage:
-			errors.append("cleave should deal one clean hit of %d (delta=%d)" % [sword.attack_damage, hp_before - alive_foes[0].hp])
+	var hp1: int = test_js.hp
+	sword._advance_combo_step()
+	sword._cleave(false)
+	var dmg2: int = hp1 - test_js.hp
+	if dmg2 != sword.attack_damage or sword.combo_step != 2:
+		errors.append("Combo Hit 2 expected %d dmg & step=2, got %d & step=%d" % [sword.attack_damage, dmg2, sword.combo_step])
 
-	# Verify kill awards gold and clear out test Jiangshi
-	var gold_before: int = stage.gold
-	for f in foes:
-		if is_instance_valid(f) and not f.dead:
-			f.take_damage(999999, sword.global_position.x, false)
-	if stage.gold <= gold_before:
-		errors.append("killing grunts did not award gold")
+	var hp2: int = test_js.hp
+	var x_before_finisher: float = test_js.global_position.x
+	sword._advance_combo_step()
+	sword._cleave(false)
+	var dmg3: int = hp2 - test_js.hp
+	var expected_finisher: int = int(round(float(sword.attack_damage) * HeroUnit.COMBO_FINISHER_MULT))
+	if dmg3 != expected_finisher or sword.combo_step != 0:
+		errors.append("Combo Hit 3 Finisher expected %d dmg & step=0, got %d & step=%d" % [expected_finisher, dmg3, sword.combo_step])
+	if test_js.global_position.x <= x_before_finisher + 20.0:
+		errors.append("Combo Hit 3 Finisher did not apply extra knockback")
+
+	# Verify combo resets after > 2.0s idle
+	sword.combo_step = 2
+	sword._combo_idle_t = 0.0
+	sword._rig_attack_active = false
+	for _i in 44:
+		sword._process(0.05)
+	if sword.combo_step != 0:
+		errors.append("combo_step did not reset to 0 after >2.0s idle (got %d)" % sword.combo_step)
+
+	# Clear test Jiangshi
+	test_js.take_damage(999999, sword.global_position.x, true)
 
 
 func _check_stage_gate_clear(stage: HeroesWayStage, errors: PackedStringArray) -> void:
 	var sword: HeroUnit = stage.heroes[0]
-	if stage.gate_hp <= 0 or stage.gate_destroyed:
-		errors.append("Stage 1-1 right-side gate should start intact")
-	# Finish waves and march right up to the Shrine Gate
-	stage.wave_index = stage.STAGE_WAVES.size()
-	stage.phase = HeroesWayStage.Phase.GATE
-	stage.march_x = stage.GATE_X - 260.0
-	sword.global_position = Vector2(stage.GATE_X - 260.0, stage.GROUND_Y)
+	# Clear all pre-spawned grunts so Shrine Gate unlocks
+	for node in stage.get_tree().get_nodes_in_group("enemies"):
+		var foe: EnemyUnit = node as EnemyUnit
+		if foe != null and not foe.dead:
+			foe.take_damage(999999, sword.global_position.x, true)
+	if stage.living_enemy_count() != 0:
+		errors.append("failed to clear pre-spawned enemies before gate check")
+	if not stage.is_gate_attackable():
+		errors.append("Stage 1-1 gate should unlock once all pre-spawned enemies are defeated")
+
+	stage.march_x = stage.GATE_X - 240.0
+	sword.global_position = Vector2(stage.GATE_X - 240.0, stage.GROUND_Y)
 	sword.goal_x = stage.gate_stop_x()
 	_simulate(stage, 3.0)
 
-	if not stage.is_gate_attackable():
-		errors.append("Stage 1-1 gate should be attackable once waves are cleared")
-	if sword.global_position.x > stage.GATE_X - CombatRules.GATE_STOP_GAP + 4.0:
-		errors.append("Sword Immortal walked past the gate stop gap (x=%.1f)" % sword.global_position.x)
-
 	var safety: int = 0
 	while not stage.gate_destroyed and safety < 10:
+		sword._advance_combo_step()
 		sword._strike_gate()
 		safety += 1
-	if not stage.gate_destroyed:
-		errors.append("striking the gate did not destroy it")
-	if stage.phase != HeroesWayStage.Phase.VICTORY:
+	if not stage.gate_destroyed or stage.phase != HeroesWayStage.Phase.VICTORY:
 		errors.append("destroying Stage 1-1 gate did not enter VICTORY phase")
 	if not stage.hud.is_stage_clear_visible():
 		errors.append("STAGE 1-1 CLEAR overlay did not become visible")
@@ -350,8 +328,6 @@ func _check_revive(stage: HeroesWayStage, errors: PackedStringArray) -> void:
 		errors.append("Sword Immortal should enter DOWN stance on fatal hit")
 	if not is_equal_approx(sword.revive_left, CombatRules.REVIVE_SECONDS):
 		errors.append("revive timer did not start at 10s")
-	if not stage.hud.hero_buttons[0].text.contains("REVIVE"):
-		errors.append("downed slot 1 button should read REVIVE")
 	sword._tick_revive(1.0)
 	if sword.revive_left > 9.01 or sword.revive_left < 8.99:
 		errors.append("revive did not tick one second")

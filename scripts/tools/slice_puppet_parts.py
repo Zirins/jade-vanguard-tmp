@@ -150,7 +150,132 @@ def _cutout_white_border(width: int, height: int, rgb: bytes) -> bytearray:
         rgba[off4 + 1] = rgb[off3 + 1]
         rgba[off4 + 2] = rgb[off3 + 2]
         rgba[off4 + 3] = a
+
+    _defringe_rgba(width, height, rgba)
     return rgba
+
+
+def _defringe_rgba(width: int, height: int, rgba: bytearray) -> None:
+    """1-2px outer alpha-fringe defringe + dark-outline RGB bleed for Linear filtering.
+
+    Eliminates white studio-matte halos against dark night skies while never touching
+    opaque interior pixels (white robes, fur collar, eyes, talisman).
+    """
+    n = width * height
+    # Step 1: Compute distance (0, 1, 2, or 3+) from transparent background (alpha == 0)
+    dist = bytearray([3] * n)
+    for i in range(n):
+        if rgba[i * 4 + 3] == 0:
+            dist[i] = 0
+
+    for ring in (1, 2):
+        prev_ring = ring - 1
+        snap = bytes(dist)
+        for y in range(height):
+            row = y * width
+            for x in range(width):
+                idx = row + x
+                if snap[idx] <= prev_ring:
+                    continue
+                if (
+                    (y > 0 and snap[idx - width] == prev_ring)
+                    or (y + 1 < height and snap[idx + width] == prev_ring)
+                    or (x > 0 and snap[idx - 1] == prev_ring)
+                    or (x + 1 < width and snap[idx + 1] == prev_ring)
+                ):
+                    dist[idx] = ring
+
+    # Step 2: Defringe & darken light white-contaminated pixels on the 1-2px outer alpha rim
+    orig = bytes(rgba)
+    for y in range(height):
+        row = y * width
+        for x in range(width):
+            idx = row + x
+            d = dist[idx]
+            if d == 0 or d > 2:
+                continue
+            off = idx * 4
+            r, g, b, a = orig[off], orig[off + 1], orig[off + 2], orig[off + 3]
+            mn = min(r, g, b)
+            mx = max(r, g, b)
+            chroma = mx - mn
+            luma = (r * 3 + g * 6 + b) // 10
+
+            # Sample darkest opaque neighbor in 3x3 to estimate true ink outline color
+            best_luma = 999
+            ink_r, ink_g, ink_b = 34, 26, 26
+            for ny in range(max(0, y - 1), min(height, y + 2)):
+                nrow = ny * width
+                for nx in range(max(0, x - 1), min(width, x + 2)):
+                    noff = (nrow + nx) * 4
+                    if orig[noff + 3] >= 220:
+                        nr, ng, nb = orig[noff], orig[noff + 1], orig[noff + 2]
+                        nl = (nr * 3 + ng * 6 + nb) // 10
+                        if nl < best_luma:
+                            best_luma = nl
+                            ink_r, ink_g, ink_b = nr, ng, nb
+
+            if d == 1:
+                # Ring 1 (immediately touching transparent background):
+                # Strip bright white-matte remnants and darken anti-aliased edge toward outline ink
+                if (mn >= 195 and chroma <= 32) or (a < 110 and luma >= 145):
+                    rgba[off] = ink_r
+                    rgba[off + 1] = ink_g
+                    rgba[off + 2] = ink_b
+                    rgba[off + 3] = 0
+                    continue
+                if a < 255 or (luma >= 120 and chroma <= 38 and best_luma <= 95):
+                    # Un-matte white blend against dark outline ink
+                    darkness = max(0.0, min(1.0, (235.0 - float(luma)) / 155.0))
+                    new_a = int(round(a * (0.35 + 0.65 * darkness)))
+                    mix = 0.85 if best_luma <= 110 else 0.55
+                    rgba[off] = int(round(r * (1.0 - mix) + ink_r * mix))
+                    rgba[off + 1] = int(round(g * (1.0 - mix) + ink_g * mix))
+                    rgba[off + 2] = int(round(b * (1.0 - mix) + ink_b * mix))
+                    rgba[off + 3] = max(0, min(255, new_a))
+            elif d == 2:
+                # Ring 2 (1px inside rim): only de-halo semi-transparent or bright anti-aliased pixels next to dark ink
+                if a < 245 or (luma >= 165 and chroma <= 30 and best_luma <= 85):
+                    mix = 0.55 if a < 245 else 0.45
+                    rgba[off] = int(round(r * (1.0 - mix) + ink_r * mix))
+                    rgba[off + 1] = int(round(g * (1.0 - mix) + ink_g * mix))
+                    rgba[off + 2] = int(round(b * (1.0 - mix) + ink_b * mix))
+
+    # Step 3: Premultiply-safe RGB bleed into adjacent alpha==0 pixels (2px outward)
+    # Prevents Godot's Linear texture filter from interpolating white (255,255,255,0) at edges.
+    for i in range(n):
+        off = i * 4
+        if rgba[off + 3] == 0:
+            rgba[off] = 34
+            rgba[off + 1] = 26
+            rgba[off + 2] = 26
+
+    for _bleed in range(2):
+        snap = bytes(rgba)
+        for y in range(height):
+            row = y * width
+            for x in range(width):
+                idx = row + x
+                off = idx * 4
+                if snap[off + 3] > 0:
+                    continue
+                sum_r = 0
+                sum_g = 0
+                sum_b = 0
+                cnt = 0
+                for ny in range(max(0, y - 1), min(height, y + 2)):
+                    nrow = ny * width
+                    for nx in range(max(0, x - 1), min(width, x + 2)):
+                        noff = (nrow + nx) * 4
+                        if snap[noff + 3] >= 64:
+                            sum_r += snap[noff]
+                            sum_g += snap[noff + 1]
+                            sum_b += snap[noff + 2]
+                            cnt += 1
+                if cnt > 0:
+                    rgba[off] = sum_r // cnt
+                    rgba[off + 1] = sum_g // cnt
+                    rgba[off + 2] = sum_b // cnt
 
 
 def _find_components(width: int, height: int, rgba: bytearray, min_pixels: int = 800) -> list[dict]:
@@ -283,6 +408,7 @@ def _export_component(
     if out_path.name == "head.png":
         _clean_head_hair_holes(cw, ch, out)
 
+    _defringe_rgba(cw, ch, out)
     _write_png_rgba(out_path, cw, ch, bytes(out))
     return cw, ch
 
@@ -513,13 +639,15 @@ def clean_jiangshi() -> None:
         resized = im.resize((rw, rh), Image.Resampling.LANCZOS)
         canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
         canvas.paste(resized, (px, py), resized)
-        canvas.save(JIANGSHI_OUT)
+        final_buf = bytearray(canvas.tobytes())
+        _defringe_rgba(256, 256, final_buf)
+        _write_png_rgba(JIANGSHI_OUT, 256, 256, bytes(final_buf))
     else:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp_crop = Path(tf.name)
         try:
             _write_png_rgba(tmp_crop, cw, ch, bytes(cropped))
-            subprocess.check_call(
+            raw_256 = subprocess.check_output(
                 [
                     "convert",
                     "-size",
@@ -535,9 +663,14 @@ def clean_jiangshi() -> None:
                     "-geometry",
                     f"+{px}+{py}",
                     "-composite",
-                    "PNG32:" + str(JIANGSHI_OUT),
+                    "-depth",
+                    "8",
+                    "rgba:-",
                 ]
             )
+            final_buf = bytearray(raw_256)
+            _defringe_rgba(256, 256, final_buf)
+            _write_png_rgba(JIANGSHI_OUT, 256, 256, bytes(final_buf))
         finally:
             tmp_crop.unlink(missing_ok=True)
     print(f"JIANGSHI -> {JIANGSHI_OUT.relative_to(ROOT)}  256x256 (fit {rw}x{rh} at +{px}+{py})")

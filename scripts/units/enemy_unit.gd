@@ -10,6 +10,12 @@ const SKELETON_FRAMES := "res://art/placeholders/skeleton_frames.tres"
 const CULTIST_FRAMES := "res://art/placeholders/cultist_frames.tres"
 const DRAGON_FRAMES := "res://art/placeholders/dragon_frames.tres"
 
+const AGGRO_RANGE := 480.0
+const HOP_DURATION := 0.38
+const HOP_PAUSE := 0.45
+const HOP_HEIGHT := 28.0
+const HOP_SPEED := 142.0
+
 @export var kind := "jiangshi"
 @export var gold_value := 12
 @export var exp_value := 16
@@ -18,6 +24,9 @@ const DRAGON_FRAMES := "res://art/placeholders/dragon_frames.tres"
 
 var is_boss := false
 var line_slot := 0
+var pack_id := 0
+var home_x := 0.0
+var aggroed := false
 
 var _boss_state := "intro"
 var _boss_time := 1.7
@@ -26,7 +35,14 @@ var _next_breath := false
 var _boss_kind := "swipe"
 var _boss_zone := Rect2()
 var _boss_bob_t := 0.0
-var _hop_t := 0.0
+
+var _idle_t := 0.0
+var _hop_phase := "pause"
+var _hop_timer := 0.0
+var _hop_dir := -1.0
+var _hop_land_squash := 0.0
+var _patrol_dir := -1.0
+var _patrol_cd := 1.6
 var _lunge_x := 0.0
 var _recoil_x := 0.0
 var _tilt := 0.0
@@ -37,8 +53,30 @@ var _death_t := 0.0
 func _ready() -> void:
 	_apply_kind()
 	super._ready()
-	_hop_t = float(line_slot) * 1.15
+	home_x = global_position.x
+	_idle_t = float(line_slot) * 1.15
+	_hop_phase = "pause"
+	_hop_timer = 0.12 + float(line_slot % 3) * 0.14
+	_patrol_cd = 1.2 + float(line_slot % 3) * 0.7
 	add_to_group("enemies")
+
+
+func is_hopping() -> bool:
+	return _hop_phase == "hop"
+
+
+func is_hop_paused() -> bool:
+	return _hop_phase == "pause"
+
+
+func alert_pack() -> void:
+	aggroed = true
+	if pack_id <= 0 or not is_inside_tree():
+		return
+	for node in get_tree().get_nodes_in_group("enemies"):
+		var mate: EnemyUnit = node as EnemyUnit
+		if mate != null and not mate.dead and mate.pack_id == pack_id:
+			mate.aggroed = true
 
 
 func _process(delta: float) -> void:
@@ -163,24 +201,83 @@ func _apply_kind() -> void:
 
 
 func _tick_grunt(delta: float) -> void:
+	if _hop_land_squash > 0.0:
+		_hop_land_squash = maxf(_hop_land_squash - delta, 0.0)
+
 	var target: HeroUnit = _pick_hero()
 	if target == null:
 		_vx = 0.0
+		_hop_phase = "pause"
 		return
+
 	var dx: float = target.global_position.x - global_position.x
+	if not aggroed:
+		if absf(dx) <= AGGRO_RANGE and not target.is_airborne_or_lifted():
+			alert_pack()
+		else:
+			_tick_idle_patrol(delta)
+			return
+
 	facing = -1.0 if dx < 0.0 else 1.0
 	if sprite:
 		sprite.flip_h = (facing < 0.0) != base_faces_left
 	if target.is_airborne_or_lifted():
 		_vx = 0.0
+		_hop_phase = "pause"
+		_hop_timer = minf(_hop_timer, HOP_PAUSE)
 		return
 
 	if sprite and sprite.animation == &"attack" and sprite.is_playing():
 		_vx = 0.0
+		_hop_phase = "pause"
 		return
 
+	var stop_x: float = _compute_stop_x(target)
+	if kind == "jiangshi":
+		_tick_jiangshi_hop_move(delta, stop_x, target)
+	else:
+		_tick_standard_move(delta, stop_x, target)
+
+
+func _tick_idle_patrol(delta: float) -> void:
+	# Calm pack idle/patrol around home_x until hero enters aggro range (~480px)
+	if kind != "jiangshi":
+		_vx = 0.0
+		return
+	if _hop_phase == "hop":
+		_hop_timer -= delta
+		var patrol_step: float = (HOP_SPEED * 0.45) * delta
+		global_position.x = clampf(global_position.x + _hop_dir * patrol_step, home_x - 28.0, home_x + 28.0)
+		_vx = _hop_dir * (HOP_SPEED * 0.45)
+		facing = _hop_dir
+		if sprite:
+			sprite.flip_h = (facing < 0.0) != base_faces_left
+		if _hop_timer <= 0.0:
+			_hop_phase = "pause"
+			_hop_timer = HOP_PAUSE
+			_hop_land_squash = 0.14
+			_vx = 0.0
+			_patrol_cd = 1.8 + float(line_slot % 3) * 0.5
+		return
+	_vx = 0.0
+	facing = -1.0
+	if sprite:
+		sprite.flip_h = (facing < 0.0) != base_faces_left
+	_patrol_cd -= delta
+	if _patrol_cd <= 0.0:
+		if global_position.x <= home_x - 20.0:
+			_patrol_dir = 1.0
+		elif global_position.x >= home_x + 20.0:
+			_patrol_dir = -1.0
+		else:
+			_patrol_dir = -_patrol_dir
+		_hop_dir = _patrol_dir
+		_hop_phase = "hop"
+		_hop_timer = HOP_DURATION
+
+
+func _compute_stop_x(target: HeroUnit) -> float:
 	var hero_stop: float = maxf(preferred_range, CombatRules.MELEE_STOP_GAP + 88.0) if ranged else CombatRules.MELEE_STOP_GAP
-	var step: float = move_speed * delta
 	var on_right: bool = global_position.x >= target.global_position.x
 	if on_right:
 		var stop_x: float = target.global_position.x + hero_stop
@@ -194,38 +291,69 @@ func _tick_grunt(delta: float) -> void:
 			var tie_ahead: bool = absf(other.global_position.x - global_position.x) <= 0.5 and other.get_instance_id() < get_instance_id()
 			if ahead or tie_ahead:
 				stop_x = maxf(stop_x, other.global_position.x + CombatRules.ENEMY_QUEUE_GAP)
-		if global_position.x > stop_x + 2.0:
-			global_position.x = maxf(stop_x, global_position.x - step)
-			_vx = -move_speed
-		elif global_position.x < stop_x - 2.0:
-			global_position.x = minf(stop_x, global_position.x + step)
-			_vx = move_speed
-		else:
+		return stop_x
+	var stop_left: float = target.global_position.x - hero_stop
+	for node in get_tree().get_nodes_in_group("enemies"):
+		var other: EnemyUnit = node as EnemyUnit
+		if other == null or other == self or other.dead or other.is_boss:
+			continue
+		if other.global_position.x > target.global_position.x + 16.0:
+			continue
+		var ahead: bool = other.global_position.x > global_position.x + 0.5
+		var tie_ahead: bool = absf(other.global_position.x - global_position.x) <= 0.5 and other.get_instance_id() < get_instance_id()
+		if ahead or tie_ahead:
+			stop_left = minf(stop_left, other.global_position.x - CombatRules.ENEMY_QUEUE_GAP)
+	return stop_left
+
+
+func _tick_jiangshi_hop_move(delta: float, stop_x: float, target: HeroUnit) -> void:
+	var dist_to_stop: float = stop_x - global_position.x
+	if _hop_phase == "hop":
+		_hop_timer -= delta
+		var hop_step: float = HOP_SPEED * delta
+		if absf(dist_to_stop) <= maxf(hop_step, 2.0):
+			global_position.x = stop_x
 			_vx = 0.0
-			if absf(target.global_position.x - global_position.x) <= preferred_range + 8.0:
-				_try_attack(target)
+		else:
+			var step_dir: float = signf(dist_to_stop)
+			_hop_dir = step_dir
+			global_position.x += step_dir * hop_step
+			_vx = step_dir * HOP_SPEED
+		if _hop_timer <= 0.0:
+			# Touchdown -> discrete ground pause with landing squash
+			_hop_phase = "pause"
+			_hop_timer = HOP_PAUSE
+			_hop_land_squash = 0.16
+			_vx = 0.0
+		return
+
+	# Pause phase: feet planted solidly on the ground (vx = 0)
+	_vx = 0.0
+	if absf(dist_to_stop) <= 2.5:
+		_hop_timer = minf(_hop_timer, 0.18)
+		if absf(target.global_position.x - global_position.x) <= preferred_range + 8.0:
+			_try_attack(target)
+		return
+
+	_hop_timer -= delta
+	if _hop_timer <= 0.0:
+		_hop_phase = "hop"
+		_hop_timer = HOP_DURATION
+		_hop_dir = signf(dist_to_stop)
+
+
+func _tick_standard_move(delta: float, stop_x: float, target: HeroUnit) -> void:
+	var step: float = move_speed * delta
+	if global_position.x > stop_x + 2.0:
+		global_position.x = maxf(stop_x, global_position.x - step)
+		_vx = -move_speed
+	elif global_position.x < stop_x - 2.0:
+		global_position.x = minf(stop_x, global_position.x + step)
+		_vx = move_speed
 	else:
-		var stop_x: float = target.global_position.x - hero_stop
-		for node in get_tree().get_nodes_in_group("enemies"):
-			var other: EnemyUnit = node as EnemyUnit
-			if other == null or other == self or other.dead or other.is_boss:
-				continue
-			if other.global_position.x > target.global_position.x + 16.0:
-				continue
-			var ahead: bool = other.global_position.x > global_position.x + 0.5
-			var tie_ahead: bool = absf(other.global_position.x - global_position.x) <= 0.5 and other.get_instance_id() < get_instance_id()
-			if ahead or tie_ahead:
-				stop_x = minf(stop_x, other.global_position.x - CombatRules.ENEMY_QUEUE_GAP)
-		if global_position.x < stop_x - 2.0:
-			global_position.x = minf(stop_x, global_position.x + step)
-			_vx = move_speed
-		elif global_position.x > stop_x + 2.0:
-			global_position.x = maxf(stop_x, global_position.x - step)
-			_vx = -move_speed
-		else:
-			_vx = 0.0
-			if absf(target.global_position.x - global_position.x) <= preferred_range + 8.0:
-				_try_attack(target)
+		_vx = 0.0
+		if absf(target.global_position.x - global_position.x) <= preferred_range + 8.0:
+			_try_attack(target)
 
 
 func _try_attack(target: Combatant) -> void:
@@ -238,7 +366,7 @@ func _try_attack(target: Combatant) -> void:
 func _apply_jiangshi_pose(delta: float) -> void:
 	if sprite == null:
 		return
-	_hop_t += delta
+	_idle_t += delta
 	_recoil_x = lerpf(_recoil_x, 0.0, 1.0 - exp(-13.0 * delta))
 
 	var target_lunge: float = 0.0
@@ -250,14 +378,12 @@ func _apply_jiangshi_pose(delta: float) -> void:
 	if sprite.animation == &"attack" and sprite.is_playing():
 		_attack_elapsed += delta
 		if _attack_elapsed < 0.22:
-			# Stiff coil back before undead lunge
 			var t_coil: float = ease(clampf(_attack_elapsed / 0.22, 0.0, 1.0), 0.5)
 			target_lunge = lerpf(0.0, -14.0, t_coil) * facing
 			target_tilt = lerpf(0.0, -0.15, t_coil) * facing
 			squash = lerpf(1.0, 0.89, t_coil)
 			blend_rate = 20.0
 		elif _attack_elapsed < 0.36:
-			# Snappy forward claw lunge toward hero
 			var t_snap: float = clampf((_attack_elapsed - 0.22) / 0.14, 0.0, 1.0)
 			var snap_eased: float = 1.0 - pow(1.0 - t_snap, 3.0)
 			target_lunge = lerpf(-14.0, 34.0, snap_eased) * facing
@@ -274,22 +400,23 @@ func _apply_jiangshi_pose(delta: float) -> void:
 			blend_rate = 16.0
 	else:
 		_attack_elapsed = 0.0
-		if absf(_vx) > 8.0:
-			# Classic Jiangshi rhythmic hopping-corpse stride
-			var hop_wave: float = absf(sin(_hop_t * 4.6))
-			lift_y = -pow(hop_wave, 0.72) * 26.0
-			target_tilt = (0.12 * hop_wave - 0.02) * facing
-			if hop_wave < 0.18:
-				var impact: float = 1.0 - (hop_wave / 0.18)
-				squash = 1.0 - impact * 0.13
-			else:
-				squash = 1.0 + hop_wave * 0.065
-			blend_rate = 24.0
+		if _hop_phase == "hop":
+			# Discrete parabolic hop arc (~28px peak) over HOP_DURATION (0.38s)
+			var u: float = 1.0 - clampf(_hop_timer / HOP_DURATION, 0.0, 1.0)
+			var arc: float = 4.0 * u * (1.0 - u)
+			lift_y = -arc * HOP_HEIGHT
+			target_tilt = (0.14 * arc - 0.02) * _hop_dir
+			squash = 1.0 + sin(u * PI) * 0.075
+			blend_rate = 28.0
 		else:
-			# Eerie stiff idle sway
-			target_tilt = sin(_hop_t * 1.9) * 0.035
-			squash = 1.0 + sin(_hop_t * 2.6) * 0.025
-			blend_rate = 12.0
+			# Feet planted solidly on the ground during 0.45s landing pause
+			lift_y = 0.0
+			target_tilt = sin(_idle_t * 1.9) * 0.025
+			squash = 1.0 + sin(_idle_t * 2.5) * 0.02
+			if _hop_land_squash > 0.0:
+				var lt: float = clampf(_hop_land_squash / 0.16, 0.0, 1.0)
+				squash *= (1.0 - sin(lt * PI) * 0.18)
+			blend_rate = 20.0
 
 	var blend: float = 1.0 - exp(-blend_rate * delta)
 	_lunge_x = lerpf(_lunge_x, target_lunge, blend)
@@ -400,6 +527,10 @@ func _hit_flash_color(_heavy: bool) -> Color:
 
 func _hp_bar_width() -> float:
 	return 140.0 if is_boss else 50.0
+
+
+func _on_damaged(_heavy: bool) -> void:
+	alert_pack()
 
 
 func _punch_visual(dir: float) -> void:
