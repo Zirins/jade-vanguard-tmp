@@ -1,0 +1,99 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" uid="uid://bfq3ktmgtmx4b" path="res://scripts/stage/heroes_way_stage.gd" id="1_stage"]
+[ext_resource type="Script" uid="uid://x4xe8marj8xp" path="res://scripts/stage/camera_shake.gd" id="2_camera"]
+[ext_resource type="PackedScene" path="res://scenes/units/HeroUnit.tscn" id="3_hero"]
+[ext_resource type="PackedScene" path="res://scenes/ui/BattleHud.tscn" id="4_hud"]
+[ext_resource type="Resource" path="res://assets/weapons/azure_sky_jian.tres" id="5_jian"]
+[ext_resource type="Resource" path="res://assets/weapons/crimson_claws.tres" id="6_claws"]
+[ext_resource type="Resource" path="res://assets/weapons/demon_quelling_qin.tres" id="7_qin"]
+
+[node name="HeroesWayStage" type="Node2D"]
+script = ExtResource("1_stage")
+
+[node name="Units" type="Node2D" parent="."]
+
+[node name="SwordImmortal" parent="Units" instance=ExtResource("3_hero")]
+position = Vector2(420, 548)
+unit_name = "Sword Immortal"
+frames_path = "res://assets/sprites/heroes/sword_immortal_frames.tres"
+strip_dir = "res://assets/sprites/heroes/sword_immortal"
+fallback_sprite_path = "res://assets/sprites/heroes/sword_immortal.png"
+portrait_path = "res://assets/sprites/heroes/sword_immortal_portrait.png"
+weapon = ExtResource("5_jian")
+slot_index = 0
+role = "sword"
+slot_offset = 0.0
+visual_scale = 0.55
+max_hp = 640
+attack_damage = 55
+attack_interval = 1.0
+preferred_range = 148.0
+move_speed = 80.0
+retreat_speed = 240.0
+charge_speed = 80.0
+max_mp = 80
+body_color = Color(0.45, 0.12, 0.16, 1)
+
+[node name="GhostClaw" parent="Units" instance=ExtResource("3_hero")]
+visible = false
+process_mode = 4
+position = Vector2(330, 548)
+unit_name = "Ghost Claw"
+frames_path = "res://assets/sprites/heroes/ghost_claw_assassin_frames.tres"
+fallback_sprite_path = "res://assets/sprites/heroes/ghost_claw_assassin.png"
+portrait_path = "res://assets/sprites/heroes/ghost_claw_assassin_portrait.png"
+weapon = ExtResource("6_claws")
+slot_index = 1
+role = "claw"
+slot_offset = -90.0
+visual_scale = 0.55
+max_hp = 300
+attack_damage = 22
+attack_interval = 0.5
+preferred_range = 135.0
+move_speed = 85.0
+retreat_speed = 260.0
+charge_speed = 85.0
+max_mp = 90
+blink_interval = 3.6
+body_color = Color(0.35, 0.08, 0.1, 1)
+
+[node name="Guqin" parent="Units" instance=ExtResource("3_hero")]
+visible = false
+process_mode = 4
+position = Vector2(240, 548)
+unit_name = "Guqin"
+frames_path = "res://assets/sprites/heroes/guqin_cultivator_frames.tres"
+fallback_sprite_path = "res://assets/sprites/heroes/guqin_cultivator.png"
+portrait_path = "res://assets/sprites/heroes/guqin_cultivator_portrait.png"
+weapon = ExtResource("7_qin")
+slot_index = 2
+role = "qin"
+slot_offset = -180.0
+visual_scale = 0.55
+max_hp = 260
+attack_damage = 18
+attack_interval = 2.0
+preferred_range = 520.0
+move_speed = 76.0
+retreat_speed = 230.0
+charge_speed = 76.0
+max_mp = 170
+heal_amount = 44
+heal_interval = 2.8
+heal_cost = 24
+body_color = Color(0.55, 0.45, 0.75, 1)
+
+[node name="Bolts" type="Node2D" parent="."]
+z_index = 8
+
+[node name="Floaters" type="Node2D" parent="."]
+z_index = 12
+
+[node name="Camera2D" type="Camera2D" parent="."]
+position = Vector2(630, 360)
+ignore_rotation = false
+script = ExtResource("2_camera")
+
+[node name="BattleHud" parent="." instance=ExtResource("4_hud")]

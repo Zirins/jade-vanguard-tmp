@@ -1,0 +1,15 @@
+[gd_resource type="Resource" script_class="WeaponData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/combat/weapon_data.gd" id="1_weapon"]
+
+[resource]
+script = ExtResource("1_weapon")
+weapon_name = "Demon-Quelling Qin"
+accent = Color(0.78, 0.62, 1, 1)
+attack_cooldown = 2.0
+cleave_reach = 0.0
+projects_wave = false
+wave_damage_ratio = 0.0
+aoe_pulse = false
+pulse_damage = 18
+pulse_radius = 240.0

@@ -1,0 +1,11 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" uid="uid://kpg4uwad2bde" path="res://scripts/units/hero_unit.gd" id="1_script"]
+
+[node name="HeroUnit" type="Node2D"]
+script = ExtResource("1_script")
+
+[node name="AnimatedSprite2D" type="AnimatedSprite2D" parent="."]
+texture_filter = 1
+centered = true
+offset = Vector2(0, -128)

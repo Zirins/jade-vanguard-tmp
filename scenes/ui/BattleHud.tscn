@@ -1,0 +1,8 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" uid="uid://b03yddb6ne5jr" path="res://scripts/ui/battle_hud.gd" id="1_script"]
+
+[node name="BattleHud" type="CanvasLayer"]
+process_mode = 3
+layer = 20
+script = ExtResource("1_script")

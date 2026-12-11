@@ -1,0 +1,13 @@
+# Godot import cache
+.godot/
+
+# Local agent config (MCP path stays on this machine)
+.cursor/
+
+# Reference mockups. The ignore marker itself stays tracked.
+refs/*
+!refs/.gdignore
+
+# OS junk
+Thumbs.db
+Desktop.ini
